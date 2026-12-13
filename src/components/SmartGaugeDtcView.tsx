@@ -43,8 +43,15 @@ export const SmartGaugeDtcView: React.FC<SmartGaugeDtcViewProps> = ({
   const dtcMenuRef = useRef<HTMLDivElement>(null);
 
   const maxRpm = useMemo(() => {
-    const axis = project?.xdf.tables[0]?.xAxis.labels;
-    if (axis && axis.length > 0) return Math.max(10000, axis[axis.length - 1]);
+    if (!project) return 11000;
+    for (const tbl of project.xdf.tables) {
+      if (tbl.xAxis.units.toLowerCase().includes('rpm') && tbl.xAxis.labels.length > 0) {
+        return Math.max(10000, ...tbl.xAxis.labels);
+      }
+      if (tbl.yAxis.units.toLowerCase().includes('rpm') && tbl.yAxis.labels.length > 0) {
+        return Math.max(10000, ...tbl.yAxis.labels);
+      }
+    }
     return 11000;
   }, [project]);
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import { AutoTuneView } from './components/AutoTuneView';
 import { EcuLibraryView } from './components/EcuLibraryView';
 import { FlasherChecksumView } from './components/FlasherChecksumView';
@@ -39,22 +40,54 @@ function upgradeBuiltInPresetIfNeeded(proj: EcuProject): EcuProject | null {
   if (!proj.isBuiltInPreset) return null;
   const spec = HONDA_MODEL_PRESETS.find((s) => s.ecmPartNumber === proj.ecmPartNumber);
   if (!spec) return null;
+  const isTpsColsRpmRows = spec.axisOrientation !== 'rpm-x-tps-y';
+  const expectedXUnits = isTpsColsRpmRows ? 'TPS %' : 'RPM';
+  const expectedYUnits = isTpsColsRpmRows ? 'RPM' : 'TPS %';
+  const expectedRows = isTpsColsRpmRows ? spec.maxRpmAxis.length : spec.tpsAxis.length;
+  const expectedCols = isTpsColsRpmRows ? spec.tpsAxis.length : spec.maxRpmAxis.length;
+
   const fuelTbl = proj.xdf.tables.find((t) => t.id === 'fuel-main-tps');
-  const needsAxisLinkUpgrade =
+  const needsAxisOrientationUpgrade =
     !fuelTbl ||
-    fuelTbl.xAxis.units !== 'RPM' ||
-    !fuelTbl.yAxis.units.toLowerCase().includes('tps') ||
+    fuelTbl.xAxis.units !== expectedXUnits ||
+    fuelTbl.yAxis.units !== expectedYUnits ||
+    fuelTbl.rows !== expectedRows ||
+    fuelTbl.cols !== expectedCols ||
     fuelTbl.xAxis.address === undefined ||
     fuelTbl.yAxis.address === undefined;
-  const needsK58ShapeUpgrade =
-    spec.id === 'wave-110i-k58-t81' &&
-    (!fuelTbl || fuelTbl.rows !== 25 || fuelTbl.cols !== 29);
   const needsTreeUpgrade = proj.xdf.tables.length < 14;
-  if (!needsAxisLinkUpgrade && !needsK58ShapeUpgrade && !needsTreeUpgrade) return null;
+  if (!needsAxisOrientationUpgrade && !needsTreeUpgrade) return null;
+
   const fresh = createProjectFromPreset(spec);
+  // Preserve any user-modified cell deltas from old project onto fresh preset (transposing if axes swapped)
+  const migratedBytes = new Uint8Array(fresh.workingBytes);
+  for (const newTbl of fresh.xdf.tables) {
+    const oldTbl = proj.xdf.tables.find((t) => t.id === newTbl.id);
+    if (!oldTbl) continue;
+    const oldWork = readTableMatrix(proj.workingBytes, oldTbl);
+    const oldOrig = readTableMatrix(proj.originalBytes, oldTbl);
+    const newOrig = readTableMatrix(fresh.originalBytes, newTbl);
+    const sameShape = oldTbl.rows === newTbl.rows && oldTbl.cols === newTbl.cols;
+    const swappedShape = oldTbl.rows === newTbl.cols && oldTbl.cols === newTbl.rows;
+    if (!sameShape && !swappedShape) continue;
+
+    for (let r = 0; r < newTbl.rows; r++) {
+      for (let c = 0; c < newTbl.cols; c++) {
+        const sr = sameShape ? r : c;
+        const sc = sameShape ? c : r;
+        const delta = (oldWork[sr]?.[sc] ?? 0) - (oldOrig[sr]?.[sc] ?? 0);
+        if (Math.abs(delta) > 1e-4) {
+          const baseVal = newOrig[r]?.[c] ?? 0;
+          writeTableCell(migratedBytes, newTbl, r, c, baseVal + delta);
+        }
+      }
+    }
+  }
+
   return {
     ...fresh,
     id: proj.id,
+    workingBytes: migratedBytes,
     updatedAt: Date.now(),
   };
 }
@@ -73,6 +106,10 @@ export default function App() {
   const [connectedPortName, setConnectedPortName] = useState<string | null>(null);
   const [dtcCodes, setDtcCodes] = useState<string[]>([]);
   const [logs, setLogs] = useState<SerialPacketLog[]>([]);
+  const [connectionAlert, setConnectionAlert] = useState<{
+    type: 'error' | 'info';
+    message: string;
+  } | null>(null);
 
   // Undo buffer per session
   const [undoStack, setUndoStack] = useState<Uint8Array[]>([]);
@@ -740,20 +777,35 @@ export default function App() {
   };
 
   const handleConnectWebSerial = async (
-    mode: 'webserial-direct' | 'webserial-bridge' = 'webserial-direct'
+    mode: 'auto' | 'webserial-direct' | 'webusb-ftdi' | 'webserial-bridge' = 'auto'
   ) => {
     if (!klineRef.current) return;
+    setConnectionAlert(null);
     setSessionTelemetryLog([]);
-    const ok = await klineRef.current.connectWebSerial(
+    const res = await klineRef.current.connectKline(
       mode,
       activeProject?.baudRate || 10400,
       activeProject?.klineTableId || 0x17
     );
-    if (ok) setConnectionMode(mode);
+    if (res.ok && res.mode) {
+      setConnectionMode(res.mode);
+      setConnectionAlert({
+        type: 'info',
+        message:
+          res.mode === 'webusb-ftdi'
+            ? 'เชื่อมต่อสาย USB OTG (WebUSB FTDI/K-Line) สำเร็จ กำลังรอรับข้อมูลจากกล่อง ECU Honda...'
+            : res.mode === 'webserial-bridge'
+            ? 'เชื่อมต่อ K-Line Bridge สำเร็จ กำลังอ่านข้อมูล ECU...'
+            : 'เชื่อมต่อสาย K-Line (Web Serial) สำเร็จ กำลังปลุกกล่อง ECU Honda...',
+      });
+    } else if (res.errorMessage) {
+      setConnectionAlert({ type: 'error', message: res.errorMessage });
+    }
   };
 
   const handleStartBenchSim = () => {
     if (!klineRef.current) return;
+    setConnectionAlert(null);
     setSessionTelemetryLog([]);
     const calIdMatch =
       activeProject?.ecuFamily.match(/\b0[0-9A-F]{9}\b/i) ||
@@ -765,6 +817,7 @@ export default function App() {
 
   const handleDisconnect = async () => {
     if (!klineRef.current) return;
+    setConnectionAlert(null);
     await klineRef.current.disconnect();
     setConnectionMode('disconnected');
     setEcuIdHex(null);
@@ -859,6 +912,34 @@ export default function App() {
           }}
         />
 
+        {connectionAlert && (
+          <div
+            role="alert"
+            className={`px-3 py-1.5 text-xs flex items-center justify-between gap-2 border-b shrink-0 ${
+              connectionAlert.type === 'error'
+                ? 'bg-rose-950/75 border-rose-500/40 text-rose-100'
+                : 'bg-cyan-950/75 border-cyan-500/40 text-cyan-100'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {connectionAlert.type === 'error' ? (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+              )}
+              <span className="truncate">{connectionAlert.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setConnectionAlert(null)}
+              className="p-0.5 rounded hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer shrink-0"
+              title="ปิดข้อความแจ้งเตือน"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
       <div className="flex-1 min-h-0 overflow-hidden">
         {activeTab === 'library' && (
           <EcuLibraryView
@@ -903,7 +984,7 @@ export default function App() {
             onApplyFuelCorrections={handleUpdateTableCells}
             onUpdateTargetAfrCell={handleUpdateTargetAfrCell}
             onStartBenchSim={handleStartBenchSim}
-            onConnectWebSerial={() => handleConnectWebSerial('webserial-direct')}
+            onConnectWebSerial={() => handleConnectWebSerial('auto')}
           />
         )}
 
@@ -916,7 +997,7 @@ export default function App() {
             dtcCodes={dtcCodes}
             onReadDtc={handleReadDtc}
             onClearDtc={handleClearDtc}
-            onConnectWebSerial={() => handleConnectWebSerial('webserial-direct')}
+            onConnectWebSerial={() => handleConnectWebSerial('auto')}
             onStartBenchSim={handleStartBenchSim}
           />
         )}
@@ -935,7 +1016,8 @@ export default function App() {
             onAttachBinToActive={handleAttachBinToActive}
             onExportBin={() => handleExportBin(activeProject)}
             onClearLogs={() => setLogs([])}
-            onConnectWebSerial={() => handleConnectWebSerial('webserial-direct')}
+            onConnectWebSerial={() => handleConnectWebSerial('auto')}
+            onConnectWebUsb={() => handleConnectWebSerial('webusb-ftdi')}
             onConnectBridge={() => handleConnectWebSerial('webserial-bridge')}
             onStartBenchSim={handleStartBenchSim}
             onDisconnect={handleDisconnect}

@@ -1,6 +1,6 @@
 import { ConnectionMode, LiveTelemetryFrame, SerialPacketLog } from '../types/ecu';
 
-// Minimal Web Serial API type declarations for TypeScript
+// Minimal Web Serial & WebUSB type declarations for TypeScript
 interface SerialPortFilter {
   usbVendorId?: number;
   usbProductId?: number;
@@ -37,8 +37,105 @@ interface NavigatorWithSerial extends Navigator {
   };
 }
 
+interface UsbEndpoint {
+  endpointNumber: number;
+  direction: 'in' | 'out';
+  type: 'bulk' | 'interrupt' | 'isochronous';
+  packetSize: number;
+}
+
+interface UsbAlternateInterface {
+  interfaceClass: number;
+  interfaceSubclass: number;
+  interfaceProtocol: number;
+  endpoints: UsbEndpoint[];
+}
+
+interface UsbInterface {
+  interfaceNumber: number;
+  alternate: UsbAlternateInterface;
+  alternates: UsbAlternateInterface[];
+  claimed: boolean;
+}
+
+interface UsbConfiguration {
+  configurationValue: number;
+  interfaces: UsbInterface[];
+}
+
+interface UsbControlTransferParameters {
+  requestType: 'standard' | 'class' | 'vendor';
+  recipient: 'device' | 'interface' | 'endpoint' | 'other';
+  request: number;
+  value: number;
+  index: number;
+}
+
+interface UsbInTransferResult {
+  data?: DataView;
+  status: 'ok' | 'stall' | 'babble';
+}
+
+interface UsbOutTransferResult {
+  bytesWritten: number;
+  status: 'ok' | 'stall' | 'babble';
+}
+
+interface WebUsbDevice {
+  vendorId: number;
+  productId: number;
+  productName?: string;
+  manufacturerName?: string;
+  opened: boolean;
+  configuration: UsbConfiguration | null;
+  configurations: UsbConfiguration[];
+  open(): Promise<void>;
+  close(): Promise<void>;
+  reset?(): Promise<void>;
+  selectConfiguration(configurationValue: number): Promise<void>;
+  claimInterface(interfaceNumber: number): Promise<void>;
+  releaseInterface(interfaceNumber: number): Promise<void>;
+  selectAlternateInterface(interfaceNumber: number, alternateSetting: number): Promise<void>;
+  controlTransferIn(setup: UsbControlTransferParameters, length: number): Promise<UsbInTransferResult>;
+  controlTransferOut(
+    setup: UsbControlTransferParameters,
+    data?: BufferSource
+  ): Promise<UsbOutTransferResult>;
+  transferIn(endpointNumber: number, length: number): Promise<UsbInTransferResult>;
+  transferOut(endpointNumber: number, data: BufferSource): Promise<UsbOutTransferResult>;
+}
+
+interface WebUsbFilter {
+  vendorId?: number;
+  productId?: number;
+  classCode?: number;
+  subclassCode?: number;
+  protocolCode?: number;
+}
+
+interface NavigatorWithUsb extends Navigator {
+  usb?: {
+    requestDevice(options: { filters: WebUsbFilter[] }): Promise<WebUsbDevice>;
+    getDevices(): Promise<WebUsbDevice[]>;
+  };
+}
+
+type UsbChipKind = 'ftdi' | 'cp210x' | 'ch340' | 'cdc';
+
 export function isWebSerialSupported(): boolean {
-  return typeof navigator !== 'undefined' && 'serial' in navigator;
+  return typeof navigator !== 'undefined' && 'serial' in navigator && Boolean((navigator as NavigatorWithSerial).serial);
+}
+
+export function isWebUsbSupported(): boolean {
+  return typeof navigator !== 'undefined' && 'usb' in navigator && Boolean((navigator as NavigatorWithUsb).usb);
+}
+
+export function isAnyKlineTransportSupported(): boolean {
+  return isWebSerialSupported() || isWebUsbSupported();
+}
+
+export function isHardwareKlineMode(mode: ConnectionMode): boolean {
+  return mode === 'webserial-direct' || mode === 'webusb-ftdi' || mode === 'webserial-bridge';
 }
 
 export function computeHondaKlineChecksum(bytesWithoutCs: number[]): number {
@@ -81,9 +178,16 @@ export interface KlineCallbacks {
   onDisconnect?: (reason: string) => void;
 }
 
+export interface KlineConnectResult {
+  ok: boolean;
+  mode?: ConnectionMode;
+  errorMessage?: string;
+}
+
 function describeUsbSerialAdapter(
   info: { usbVendorId?: number; usbProductId?: number } | undefined,
-  protocolMode: 'webserial-direct' | 'webserial-bridge'
+  protocolMode: 'webserial-direct' | 'webusb-ftdi' | 'webserial-bridge',
+  productName?: string
 ): string {
   const vid = info?.usbVendorId;
   const pid = info?.usbProductId;
@@ -91,22 +195,81 @@ function describeUsbSerialAdapter(
     vid !== undefined && pid !== undefined
       ? ` (${vid.toString(16).toUpperCase().padStart(4, '0')}:${pid.toString(16).toUpperCase().padStart(4, '0')})`
       : '';
-  if (vid === 0x0403) return `FTDI FT232R USB K-Line${suffix}`;
-  if (vid === 0x1a86) return `WCH CH340/CH341 USB K-Line${suffix}`;
-  if (vid === 0x10c4) return `Silicon Labs CP210x K-Line${suffix}`;
-  if (vid === 0x067b) return `Prolific PL2303 USB K-Line${suffix}`;
+  const otgTag = protocolMode === 'webusb-ftdi' ? ' · USB OTG' : '';
+  if (vid === 0x0403) return `FTDI FT232R USB K-Line${otgTag}${suffix}`;
+  if (vid === 0x1a86) return `WCH CH340/CH341 USB K-Line${otgTag}${suffix}`;
+  if (vid === 0x10c4) return `Silicon Labs CP210x K-Line${otgTag}${suffix}`;
+  if (vid === 0x067b) return `Prolific PL2303 USB K-Line${otgTag}${suffix}`;
   if (vid === 0x2341 || vid === 0x2a03 || vid === 0x303a) {
-    return `ESP32 / Arduino K-Line Bridge${suffix}`;
+    return `ESP32 / Arduino K-Line Bridge${otgTag}${suffix}`;
   }
+  if (productName) return `${productName}${otgTag}${suffix}`;
   return protocolMode === 'webserial-bridge'
     ? `K-Line Bridge Adapter${suffix}`
-    : `USB K-Line Interface${suffix}`;
+    : `USB K-Line Interface${otgTag}${suffix}`;
+}
+
+/**
+ * Compute FTDI FT232R/FT232BM/FT-X baud divisor (3 MHz base clock + 1/8th sub-integer bits).
+ * For 10,400 bps -> divisor = 288.5 -> 10,398.6 bps (0.013% error, wIndex bit0 = 0).
+ */
+function computeFtdiBaudDivisor(baudRate: number): { value: number; index: number } {
+  const safeBaud = Math.max(300, baudRate);
+  const div8 = Math.max(8, Math.round((3_000_000 * 8) / safeBaud));
+  const intDiv = Math.floor(div8 / 8);
+  const fracIdx = div8 % 8;
+  const fracCodeTable = [0, 3, 2, 4, 1, 5, 6, 7];
+  const encFrac = fracCodeTable[fracIdx] ?? 0;
+  const value = (intDiv & 0x3fff) | ((encFrac & 0x03) << 14);
+  const index = (encFrac >> 2) & 0x01;
+  return { value, index };
+}
+
+function classifyUsbChip(device: WebUsbDevice): UsbChipKind {
+  if (device.vendorId === 0x0403) return 'ftdi';
+  if (device.vendorId === 0x10c4) return 'cp210x';
+  if (device.vendorId === 0x1a86) return 'ch340';
+  return 'cdc';
+}
+
+function formatUsbConnectError(err: unknown, transport: 'serial' | 'usb'): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const name = err instanceof DOMException ? err.name : (err as { name?: string })?.name || '';
+  const lower = raw.toLowerCase();
+
+  if (name === 'NotFoundError' || lower.includes('no device selected') || lower.includes('no port selected')) {
+    return transport === 'usb'
+      ? 'ยังไม่ได้เลือกสาย FTDI/USB (หากเสียบสายแล้วไม่ขึ้นในรายการ ให้ตรวจสาย OTG / เปิดฟังก์ชัน OTG ในตั้งค่ามือถือ แล้วลองใหม่)'
+      : 'ยกเลิกการเลือกพอร์ต COM / USB Serial';
+  }
+  if (name === 'SecurityError' || lower.includes('permissions policy') || lower.includes('disallowed')) {
+    return 'หน้าต่างพรีวิว/WebView บล็อกการเข้าถึงพอร์ต USB — กรุณาเปิดลิงก์แอปในแท็บ Chrome ปกติแบบเต็มหน้าจอ แล้วเสียบสาย OTG ใหม่';
+  }
+  if (
+    name === 'NetworkError' ||
+    lower.includes('unable to claim interface') ||
+    lower.includes('access denied') ||
+    lower.includes('failed to open')
+  ) {
+    return 'ไม่สามารถยึดพอร์ต USB ได้ (สายถูกแอปอื่นเปิดใช้งานอยู่ หรือระบบปฏิบัติการล็อกพอร์ต — ให้ปิดแอปอื่นที่ต่อสาย แล้วถอดเสียบสายใหม่)';
+  }
+  return raw || 'ไม่สามารถเชื่อมต่อสาย FTDI / K-Line ได้';
 }
 
 export class HondaKlineEngine {
   private port: WebSerialPort | null = null;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
+
+  // WebUSB state (for Android OTG & direct FTDI)
+  private usbDevice: WebUsbDevice | null = null;
+  private usbChip: UsbChipKind = 'ftdi';
+  private usbInterfaceNum = 0;
+  private usbEpIn = 1;
+  private usbEpInPacketSize = 64;
+  private usbEpOut = 2;
+  private usbAbort = false;
+
   private mode: ConnectionMode = 'disconnected';
   private pollingTimer: number | null = null;
   private rxBuffer: number[] = [];
@@ -116,6 +279,7 @@ export class HondaKlineEngine {
   private probeCounter = 0;
   private gotTelemetryInSession = false;
   private lastRxTimestamp = 0;
+  private currentBaudRate = 10400;
   private callbacks: KlineCallbacks;
   private simulatedDtc: string[] = [];
 
@@ -143,22 +307,67 @@ export class HondaKlineEngine {
     });
   }
 
+  async connectKline(
+    requestedMode: 'auto' | 'webserial-direct' | 'webusb-ftdi' | 'webserial-bridge' = 'auto',
+    baudRate = 10400,
+    tableId = 0x17
+  ): Promise<KlineConnectResult> {
+    if (requestedMode === 'webusb-ftdi') {
+      return this.connectWebUsbFtdi(baudRate, tableId);
+    }
+    if (requestedMode === 'webserial-bridge') {
+      return this.connectViaWebSerial('webserial-bridge', baudRate, tableId);
+    }
+    if (requestedMode === 'webserial-direct') {
+      if (isWebSerialSupported()) {
+        return this.connectViaWebSerial('webserial-direct', baudRate, tableId);
+      }
+      if (isWebUsbSupported()) {
+        return this.connectWebUsbFtdi(baudRate, tableId);
+      }
+      const msg =
+        'เบราว์เซอร์นี้ไม่รองรับทั้ง Web Serial และ WebUSB OTG — บน Android ให้ใช้ Chrome เวอร์ชันล่าสุดและเปิดแอปในแท็บ Chrome ปกติ';
+      this.emitLog('ERR', 'NO_USB_API', msg);
+      return { ok: false, errorMessage: msg };
+    }
+
+    // 'auto' mode: prefer Web Serial on Desktop, WebUSB FTDI OTG on Android Chrome
+    if (isWebSerialSupported()) {
+      return this.connectViaWebSerial('webserial-direct', baudRate, tableId);
+    }
+    if (isWebUsbSupported()) {
+      return this.connectWebUsbFtdi(baudRate, tableId);
+    }
+    const msg =
+      'ไม่พบ Web Serial หรือ WebUSB ในเบราว์เซอร์นี้ (iOS Safari และ Android WebView ไม่รองรับสาย USB — กรุณาเปิดผ่าน Chrome บน Android/PC)';
+    this.emitLog('ERR', 'NO_USB_API', msg);
+    return { ok: false, errorMessage: msg };
+  }
+
   async connectWebSerial(
     protocolMode: 'webserial-direct' | 'webserial-bridge',
     baudRate = 10400,
     tableId = 0x17
   ): Promise<boolean> {
+    const res = await this.connectKline(protocolMode, baudRate, tableId);
+    return res.ok;
+  }
+
+  private async connectViaWebSerial(
+    protocolMode: 'webserial-direct' | 'webserial-bridge',
+    baudRate = 10400,
+    tableId = 0x17
+  ): Promise<KlineConnectResult> {
     if (!isWebSerialSupported()) {
-      this.emitLog(
-        'ERR',
-        'NO_WEB_SERIAL',
-        'เบราว์เซอร์นี้ไม่รองรับ Web Serial API กรุณาใช้ Chrome หรือ Edge เวอร์ชันเดสก์ท็อป/Android'
-      );
-      return false;
+      const msg =
+        'เบราว์เซอร์นี้ไม่รองรับ Web Serial API (บน Android กรุณาเลือกโหมด FTDI USB OTG · WebUSB)';
+      this.emitLog('ERR', 'NO_WEB_SERIAL', msg);
+      return { ok: false, errorMessage: msg };
     }
 
     await this.disconnect();
     this.activeTableId = tableId;
+    this.currentBaudRate = baudRate;
 
     try {
       const nav = navigator as NavigatorWithSerial;
@@ -178,60 +387,401 @@ export class HondaKlineEngine {
       this.writer = port.writable?.getWriter() ?? null;
       this.reader = port.readable?.getReader() ?? null;
 
+      try {
+        await port.setSignals({ dataTerminalReady: true, requestToSend: true });
+      } catch {
+        // Ignore if driver doesn't expose modem signals
+      }
+
       const portLabel = describeUsbSerialAdapter(port.getInfo?.(), protocolMode);
       this.callbacks.onPortInfo?.(portLabel);
 
-      this.activeTableId = tableId;
       this.candidateTables = Array.from(new Set([tableId, 0x17, 0x11, 0x10]));
       this.probeCounter = 0;
       this.gotTelemetryInSession = false;
       this.lastRxTimestamp = Date.now();
+      this.rxBuffer = [];
 
       this.emitLog(
         'SYS',
         `OPEN ${targetBaud} 8N1`,
         protocolMode === 'webserial-direct'
-          ? `เปิดพอร์ต ${portLabel} (Direct 10,400 bps) สำเร็จ`
+          ? `เปิดพอร์ต ${portLabel} (Direct ${targetBaud.toLocaleString()} bps) สำเร็จ`
           : `เปิดพอร์ต ${portLabel} (Bridge 115,200 bps) สำเร็จ`
       );
 
-      this.startReadLoop();
+      this.startSerialReadLoop();
       await sleep(80);
 
-      // Perform Honda K-Line Wake-Up Sequence: 70ms LOW + 120ms HIGH
       if (protocolMode === 'webserial-direct') {
-        await this.performDirectWakeup();
+        await this.performWebSerialWakeup(targetBaud);
       } else {
         await this.sendRawBytes(new TextEncoder().encode('INIT_KLINE\n'), 'Bridge Wake-Up 70ms/120ms');
         await sleep(220);
       }
 
-      // Send Honda Keihin Wake-Up Command: FE 04 72 8C
-      const wakeCmd = new Uint8Array([0xfe, 0x04, 0x72, 0x8c]);
-      await this.sendRawBytes(wakeCmd, 'Wake-Up Command (FE 04 72 8C)');
-      await sleep(85);
-
-      // Send Init Command: 72 05 00 F0 99
-      const initCmd = buildHondaKlineFrame([0x72, 0x05, 0x00, 0xf0]);
-      await this.sendRawBytes(initCmd, 'ECU Init Handshake (72 05 00 F0 99)');
-      await sleep(90);
-
-      // Query ECM ID: 72 05 71 00 18
-      const idCmd = buildHondaKlineFrame([0x72, 0x05, 0x71, 0x00]);
-      await this.sendRawBytes(idCmd, 'Query ECM Identification (72 05 71 00 18)');
-      await sleep(60);
-
+      await this.runHondaHandshake();
       this.startPollingLoop();
-      return true;
+      return { ok: true, mode: protocolMode };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อพอร์ต Serial ได้';
+      const msg = formatUsbConnectError(err, 'serial');
       this.emitLog('ERR', 'CONN_FAIL', msg);
       await this.disconnect();
-      return false;
+      return { ok: false, errorMessage: msg };
     }
   }
 
-  private async performDirectWakeup(): Promise<void> {
+  async connectWebUsbFtdi(baudRate = 10400, tableId = 0x17): Promise<KlineConnectResult> {
+    if (!isWebUsbSupported()) {
+      const msg =
+        'เบราว์เซอร์นี้ไม่รองรับ WebUSB (หากเปิดผ่านกรอบพรีวิวหรือแอปอื่น กรุณาเปิดลิงก์ใน Google Chrome บน Android/PC)';
+      this.emitLog('ERR', 'NO_WEBUSB', msg);
+      return { ok: false, errorMessage: msg };
+    }
+
+    await this.disconnect();
+    this.activeTableId = tableId;
+    this.currentBaudRate = baudRate;
+
+    try {
+      const nav = navigator as NavigatorWithUsb;
+      const device = await nav.usb!.requestDevice({
+        filters: [
+          { vendorId: 0x0403 }, // FTDI FT232R / FT231X / FT2232 / FT232H
+          { vendorId: 0x1a86 }, // WCH CH340 / CH341
+          { vendorId: 0x10c4 }, // Silicon Labs CP210x
+          { vendorId: 0x067b }, // Prolific PL2303
+          { vendorId: 0x2341 }, // Arduino
+          { vendorId: 0x303a }, // ESP32
+          { classCode: 0xff }, // Vendor-specific USB-Serial bridges
+          { classCode: 0x02 }, // CDC-ACM
+        ],
+      });
+
+      await device.open();
+      if (!device.configuration) {
+        await device.selectConfiguration(1);
+      }
+
+      // Find the vendor/data interface having both bulk-IN and bulk-OUT endpoints
+      const interfaces = device.configuration?.interfaces || [];
+      let chosenIf = interfaces[0];
+      let epIn: UsbEndpoint | undefined;
+      let epOut: UsbEndpoint | undefined;
+
+      for (const iface of interfaces) {
+        const alt = iface.alternate || iface.alternates[0];
+        if (!alt) continue;
+        const inEp = alt.endpoints.find((e) => e.direction === 'in' && e.type === 'bulk');
+        const outEp = alt.endpoints.find((e) => e.direction === 'out' && e.type === 'bulk');
+        if (inEp && outEp) {
+          chosenIf = iface;
+          epIn = inEp;
+          epOut = outEp;
+          break;
+        }
+      }
+
+      if (!chosenIf || !epIn || !epOut) {
+        throw new Error('อุปกรณ์ USB ที่เลือกไม่มี Endpoint แบบ Bulk Serial สำหรับสาย K-Line');
+      }
+
+      await device.claimInterface(chosenIf.interfaceNumber);
+
+      this.usbDevice = device;
+      this.usbChip = classifyUsbChip(device);
+      this.usbInterfaceNum = chosenIf.interfaceNumber;
+      this.usbEpIn = epIn.endpointNumber;
+      this.usbEpInPacketSize = Math.max(8, epIn.packetSize || 64);
+      this.usbEpOut = epOut.endpointNumber;
+      this.usbAbort = false;
+      this.mode = 'webusb-ftdi';
+
+      await this.configureWebUsbSerial(baudRate);
+
+      const portLabel = describeUsbSerialAdapter(
+        { usbVendorId: device.vendorId, usbProductId: device.productId },
+        'webusb-ftdi',
+        device.productName
+      );
+      this.callbacks.onPortInfo?.(portLabel);
+
+      this.candidateTables = Array.from(new Set([tableId, 0x17, 0x11, 0x10]));
+      this.probeCounter = 0;
+      this.gotTelemetryInSession = false;
+      this.lastRxTimestamp = Date.now();
+      this.rxBuffer = [];
+
+      this.emitLog(
+        'SYS',
+        `WEBUSB_OPEN ${baudRate} 8N1`,
+        `เชื่อมต่อ ${portLabel} ผ่าน WebUSB OTG (${baudRate.toLocaleString()} bps) สำเร็จ`
+      );
+
+      this.startWebUsbReadLoop();
+      await sleep(80);
+
+      await this.performWebUsbWakeup();
+      await this.runHondaHandshake();
+      this.startPollingLoop();
+
+      return { ok: true, mode: 'webusb-ftdi' };
+    } catch (err) {
+      const msg = formatUsbConnectError(err, 'usb');
+      this.emitLog('ERR', 'USB_CONN_FAIL', msg);
+      await this.disconnect();
+      return { ok: false, errorMessage: msg };
+    }
+  }
+
+  private async configureWebUsbSerial(baudRate: number): Promise<void> {
+    const dev = this.usbDevice;
+    if (!dev) return;
+
+    if (this.usbChip === 'ftdi') {
+      const chIndex = this.usbInterfaceNum > 0 ? this.usbInterfaceNum + 1 : 0;
+      // 1. Reset & purge RX/TX FIFOs
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'device',
+        request: 0x00, // SIO_RESET
+        value: 0x0000,
+        index: chIndex,
+      });
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'device',
+        request: 0x00,
+        value: 0x0001, // Purge RX
+        index: chIndex,
+      });
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'device',
+        request: 0x00,
+        value: 0x0002, // Purge TX
+        index: chIndex,
+      });
+      // 2. Disable flow control
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'device',
+        request: 0x02, // SIO_SET_FLOW_CTRL
+        value: 0x0000,
+        index: chIndex,
+      });
+      // 3. Set 8N1 data format
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'device',
+        request: 0x04, // SIO_SET_DATA
+        value: 0x0008,
+        index: chIndex,
+      });
+      // 4. Set Baud Rate (10,400 bps)
+      const { value: baudVal, index: baudSubIdx } = computeFtdiBaudDivisor(baudRate);
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'device',
+        request: 0x03, // SIO_SET_BAUDRATE
+        value: baudVal,
+        index: this.usbInterfaceNum > 0 ? ((baudSubIdx << 8) | chIndex) : baudSubIdx,
+      });
+      // 5. Assert DTR & RTS
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'device',
+        request: 0x01, // SIO_SET_MODEM_CTRL
+        value: 0x0303,
+        index: chIndex,
+      });
+      // 6. Low latency timer (2 ms) for snappy K-Line RX
+      try {
+        await dev.controlTransferOut({
+          requestType: 'vendor',
+          recipient: 'device',
+          request: 0x09, // SIO_SET_LATENCY_TIMER
+          value: 2,
+          index: chIndex,
+        });
+      } catch {
+        // Optional on some FTDI clones
+      }
+      return;
+    }
+
+    if (this.usbChip === 'cp210x') {
+      // Enable UART
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'interface',
+        request: 0x00, // IFC_ENABLE
+        value: 0x0001,
+        index: this.usbInterfaceNum,
+      });
+      // Set 8N1
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'interface',
+        request: 0x03, // SET_LINE_CTL
+        value: 0x0800,
+        index: this.usbInterfaceNum,
+      });
+      // Set Baudrate (4-byte LE)
+      const baudBuf = new ArrayBuffer(4);
+      new DataView(baudBuf).setUint32(0, baudRate, true);
+      await dev.controlTransferOut(
+        {
+          requestType: 'vendor',
+          recipient: 'interface',
+          request: 0x1e, // SET_BAUDRATE
+          value: 0x0000,
+          index: this.usbInterfaceNum,
+        },
+        baudBuf
+      );
+      return;
+    }
+
+    if (this.usbChip === 'ch340') {
+      // CH340/CH341 init + 10,400 bps divisor
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'device',
+        request: 0xa1,
+        value: 0x0000,
+        index: 0x0000,
+      });
+      // 10,400 bps: prescaler factor 2 (6 MHz), divisor = 256 - (6000000 / 10400 / 2) ≈ ...
+      // Standard CH34x divisor formula:
+      const factor = 1532620800 / baudRate;
+      let div = Math.floor(factor);
+      let mod = 3;
+      while (div > 0xfff0 && mod > 0) {
+        div >>= 3;
+        mod--;
+      }
+      const a = 0x100 - ((div >> 8) & 0xff);
+      const b = ((div & 0xff) === 0 ? 0 : 0x100 - (div & 0xff));
+      const val1312 = (Math.min(0xff, Math.max(0, 0x100 - Math.round(6000000 / baudRate / 2))) << 8) | 0x82;
+      void a;
+      void b;
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'device',
+        request: 0x9a,
+        value: 0x1312,
+        index: baudRate === 115200 ? 0xcc03 : val1312,
+      });
+      await dev.controlTransferOut({
+        requestType: 'vendor',
+        recipient: 'device',
+        request: 0x9a,
+        value: 0x2518,
+        index: 0x00c3, // 8N1 enable RX/TX
+      });
+      return;
+    }
+
+    // Generic CDC-ACM SET_LINE_CODING
+    const lineCoding = new ArrayBuffer(7);
+    const dv = new DataView(lineCoding);
+    dv.setUint32(0, baudRate, true);
+    dv.setUint8(4, 0); // 1 stop bit
+    dv.setUint8(5, 0); // no parity
+    dv.setUint8(6, 8); // 8 data bits
+    try {
+      await dev.controlTransferOut(
+        {
+          requestType: 'class',
+          recipient: 'interface',
+          request: 0x20,
+          value: 0,
+          index: this.usbInterfaceNum,
+        },
+        lineCoding
+      );
+      await dev.controlTransferOut({
+        requestType: 'class',
+        recipient: 'interface',
+        request: 0x22,
+        value: 0x03, // DTR + RTS
+        index: this.usbInterfaceNum,
+      });
+    } catch {
+      // Some CDC devices ignore line coding
+    }
+  }
+
+  private async performWebUsbWakeup(): Promise<void> {
+    const dev = this.usbDevice;
+    if (!dev) return;
+    this.emitLog('SYS', 'BRK_LOW 70ms', 'ส่งสัญญาณปลุก K-Line LOW 70ms -> HIGH 120ms (WebUSB)');
+
+    try {
+      if (this.usbChip === 'ftdi') {
+        const chIndex = this.usbInterfaceNum > 0 ? this.usbInterfaceNum + 1 : 0;
+        // Break ON (bit 14 = 0x4000) + 8N1 (0x0008)
+        await dev.controlTransferOut({
+          requestType: 'vendor',
+          recipient: 'device',
+          request: 0x04,
+          value: 0x4008,
+          index: chIndex,
+        });
+        await sleep(70);
+        // Break OFF
+        await dev.controlTransferOut({
+          requestType: 'vendor',
+          recipient: 'device',
+          request: 0x04,
+          value: 0x0008,
+          index: chIndex,
+        });
+        await sleep(120);
+        return;
+      }
+
+      if (this.usbChip === 'cp210x') {
+        await dev.controlTransferOut({
+          requestType: 'vendor',
+          recipient: 'interface',
+          request: 0x05, // SET_BREAK
+          value: 0x0001,
+          index: this.usbInterfaceNum,
+        });
+        await sleep(70);
+        await dev.controlTransferOut({
+          requestType: 'vendor',
+          recipient: 'interface',
+          request: 0x05,
+          value: 0x0000,
+          index: this.usbInterfaceNum,
+        });
+        await sleep(120);
+        return;
+      }
+
+      if (this.usbChip === 'ch340') {
+        // Send 0x00 byte at 120 baud as 75ms LOW break pulse
+        await this.configureWebUsbSerial(120);
+        await dev.transferOut(this.usbEpOut, new Uint8Array([0x00]));
+        await sleep(80);
+        await this.configureWebUsbSerial(this.currentBaudRate);
+        await sleep(120);
+        return;
+      }
+    } catch {
+      this.emitLog(
+        'SYS',
+        'BRK_FALLBACK',
+        'กำลังส่ง Wake-Up Packet FE 04 72 8C หลังรีเซ็ตสาย'
+      );
+      await sleep(120);
+    }
+  }
+
+  private async performWebSerialWakeup(targetBaud: number): Promise<void> {
     if (!this.port) return;
     try {
       this.emitLog('SYS', 'BRK_LOW 70ms', 'ส่งสัญญาณปลุก K-Line LOW 70ms -> HIGH 120ms');
@@ -240,15 +790,70 @@ export class HondaKlineEngine {
       await this.port.setSignals({ break: false, dataTerminalReady: true });
       await sleep(120);
     } catch {
-      this.emitLog(
-        'SYS',
-        'BRK_SKIP',
-        'ไดรเวอร์ USB-TTL ไม่รองรับ Break Signal โดยตรง กำลังส่ง Wake-Up Packet FE 04 72 8C'
-      );
+      // Fallback: temporarily switch to 120 baud and send 0x00 (1 start + 8 zero bits = 75ms LOW pulse)
+      try {
+        this.emitLog(
+          'SYS',
+          'BRK_120BAUD',
+          'ไดรเวอร์ไม่รองรับ Break API — ใช้โหมดพัลส์ 120 bps 75ms LOW -> 120ms HIGH แทน'
+        );
+        if (this.writer) {
+          this.writer.releaseLock();
+          this.writer = null;
+        }
+        if (this.reader) {
+          await this.reader.cancel();
+          this.reader.releaseLock();
+          this.reader = null;
+        }
+        await this.port.close();
+        await this.port.open({ baudRate: 120, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' });
+        const tempWriter = this.port.writable?.getWriter();
+        if (tempWriter) {
+          await tempWriter.write(new Uint8Array([0x00]));
+          tempWriter.releaseLock();
+        }
+        await sleep(85);
+        await this.port.close();
+        await this.port.open({
+          baudRate: targetBaud,
+          dataBits: 8,
+          stopBits: 1,
+          parity: 'none',
+          flowControl: 'none',
+        });
+        this.writer = this.port.writable?.getWriter() ?? null;
+        this.reader = this.port.readable?.getReader() ?? null;
+        this.startSerialReadLoop();
+        await sleep(120);
+      } catch {
+        this.emitLog(
+          'SYS',
+          'BRK_SKIP',
+          'กำลังส่ง Wake-Up Packet FE 04 72 8C โดยตรง'
+        );
+      }
     }
   }
 
-  private async startReadLoop(): Promise<void> {
+  private async runHondaHandshake(): Promise<void> {
+    // Send Honda Keihin Wake-Up Command: FE 04 72 8C
+    const wakeCmd = new Uint8Array([0xfe, 0x04, 0x72, 0x8c]);
+    await this.sendRawBytes(wakeCmd, 'Wake-Up Command (FE 04 72 8C)');
+    await sleep(85);
+
+    // Send Init Command: 72 05 00 F0 99
+    const initCmd = buildHondaKlineFrame([0x72, 0x05, 0x00, 0xf0]);
+    await this.sendRawBytes(initCmd, 'ECU Init Handshake (72 05 00 F0 99)');
+    await sleep(90);
+
+    // Query ECM ID: 72 05 71 00 18
+    const idCmd = buildHondaKlineFrame([0x72, 0x05, 0x71, 0x00]);
+    await this.sendRawBytes(idCmd, 'Query ECM Identification (72 05 71 00 18)');
+    await sleep(60);
+  }
+
+  private async startSerialReadLoop(): Promise<void> {
     if (!this.reader) return;
     try {
       while (this.port && this.reader) {
@@ -262,6 +867,39 @@ export class HondaKlineEngine {
       if (this.mode !== 'disconnected') {
         const msg = err instanceof Error ? err.message : 'Serial stream interrupted';
         this.emitLog('ERR', 'RX_ERR', msg);
+        this.callbacks.onDisconnect?.(msg);
+      }
+    }
+  }
+
+  private async startWebUsbReadLoop(): Promise<void> {
+    const dev = this.usbDevice;
+    if (!dev) return;
+    const pktSize = this.usbEpInPacketSize;
+    try {
+      while (this.usbDevice === dev && !this.usbAbort && this.mode === 'webusb-ftdi') {
+        const res = await dev.transferIn(this.usbEpIn, pktSize);
+        if (this.usbAbort || this.mode !== 'webusb-ftdi') break;
+        if (res.status === 'ok' && res.data && res.data.byteLength > 0) {
+          const raw = new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
+          if (this.usbChip === 'ftdi') {
+            // Strip 2-byte FTDI modem/line status header from each USB packet slice
+            for (let off = 0; off < raw.length; off += pktSize) {
+              const end = Math.min(raw.length, off + pktSize);
+              if (end - off > 2) {
+                this.handleIncomingChunk(raw.subarray(off + 2, end));
+              }
+            }
+          } else {
+            this.handleIncomingChunk(raw);
+          }
+        }
+      }
+    } catch (err) {
+      if (!this.usbAbort && this.mode === 'webusb-ftdi') {
+        const msg = err instanceof Error ? err.message : 'USB OTG stream disconnected';
+        this.emitLog('ERR', 'USB_RX_ERR', msg);
+        await this.disconnect();
         this.callbacks.onDisconnect?.(msg);
       }
     }
@@ -358,7 +996,6 @@ export class HondaKlineEngine {
         activeDtcCodes: this.simulatedDtc,
       });
     } else if (frame[2] === 0x71 && frame[3] === 0x00) {
-      // Trim trailing 0x00 padding while keeping at least the 5-byte (10-char) Honda ECM ID
       const idPayload = Array.from(frame.slice(4, frame.length - 1));
       while (idPayload.length > 5 && idPayload[idPayload.length - 1] === 0x00) {
         idPayload.pop();
@@ -368,7 +1005,6 @@ export class HondaKlineEngine {
         .join('');
       this.callbacks.onEcuId?.(idHex);
     } else if (frame[2] === 0x74) {
-      // DTC Response frame
       const codes: string[] = [];
       for (let i = 4; i < frame.length - 2; i += 2) {
         if (frame[i] !== 0) {
@@ -380,6 +1016,13 @@ export class HondaKlineEngine {
   }
 
   private async sendRawBytes(bytes: Uint8Array, note: string): Promise<void> {
+    if (this.mode === 'webusb-ftdi' && this.usbDevice) {
+      const outBuf = new Uint8Array(bytes.byteLength);
+      outBuf.set(bytes);
+      await this.usbDevice.transferOut(this.usbEpOut, outBuf);
+      this.emitLog('TX', bytesToHex(bytes), note);
+      return;
+    }
     if (!this.writer) return;
     await this.writer.write(bytes);
     this.emitLog('TX', bytesToHex(bytes), note);
@@ -388,7 +1031,7 @@ export class HondaKlineEngine {
   private startPollingLoop(): void {
     if (this.pollingTimer) window.clearInterval(this.pollingTimer);
     this.pollingTimer = window.setInterval(async () => {
-      if (this.mode === 'webserial-direct' || this.mode === 'webserial-bridge') {
+      if (isHardwareKlineMode(this.mode)) {
         // Auto-fallback across Table 0x17 / 0x11 / 0x10 if ECU hasn't answered live telemetry yet
         this.probeCounter++;
         if (!this.gotTelemetryInSession && this.probeCounter % 6 === 0 && this.candidateTables.length > 1) {
@@ -450,7 +1093,6 @@ export class HondaKlineEngine {
     const ignAdvance = Number((12 + (rpm / 9500) * 24 - (tpsPercent / 100) * 8).toFixed(1));
     const injPulseMs = Number((1.9 + (tpsPercent / 100) * 7.8).toFixed(2));
     const targetApprox = tpsPercent > 60 ? 12.8 : 14.2;
-    // Slight realistic lean/rich drift so Auto-Tune suggests real corrections
     const afrDrift = Math.sin(this.simTick * 0.5) * 0.85 + (tpsPercent > 50 ? 0.55 : -0.3);
     const afr = Number((targetApprox + afrDrift).toFixed(2));
     const o2Volt = Number(Math.max(0.08, Math.min(0.95, 0.85 - (afr - 12.0) * 0.18)).toFixed(2));
@@ -478,7 +1120,7 @@ export class HondaKlineEngine {
   }
 
   async readDtc(): Promise<string[]> {
-    if (this.mode === 'webserial-direct' || this.mode === 'webserial-bridge') {
+    if (isHardwareKlineMode(this.mode)) {
       const cmd = buildHondaKlineFrame([0x72, 0x05, 0x74, 0x01]);
       await this.sendRawBytes(cmd, 'Read Stored DTC Faults (72 05 74 01)');
       await sleep(120);
@@ -493,7 +1135,7 @@ export class HondaKlineEngine {
   }
 
   async clearDtc(): Promise<boolean> {
-    if (this.mode === 'webserial-direct' || this.mode === 'webserial-bridge') {
+    if (isHardwareKlineMode(this.mode)) {
       const cmd = buildHondaKlineFrame([0x72, 0x05, 0x60, 0x00]);
       await this.sendRawBytes(cmd, 'Clear DTC & Reset ECM Memory (72 05 60 00)');
       await sleep(150);
@@ -515,7 +1157,6 @@ export class HondaKlineEngine {
   ): Promise<Uint8Array | null> {
     if (this.mode === 'disconnected') return null;
 
-    // Pause live polling during flash read
     const wasPolling = this.pollingTimer !== null;
     if (this.pollingTimer) {
       window.clearInterval(this.pollingTimer);
@@ -539,7 +1180,7 @@ export class HondaKlineEngine {
       const addrLo = addr & 0xff;
       const req = buildHondaKlineFrame([0x72, 0x08, 0x23, addrHi, addrMid, addrLo, 0x40]);
 
-      if (this.mode === 'webserial-direct' || this.mode === 'webserial-bridge') {
+      if (isHardwareKlineMode(this.mode)) {
         await this.sendRawBytes(req, `Read Block ${i + 1}/${blockCount} @ 0x${addr.toString(16).toUpperCase()}`);
         await sleep(30);
       } else {
@@ -588,7 +1229,7 @@ export class HondaKlineEngine {
       'ส่งคำขอ Seed-Key Bootloader เพื่อปลดล็อกหน่วยความจำ Flash ECU'
     );
     const seedReq = buildHondaKlineFrame([0x72, 0x05, 0x27, 0x01]);
-    if (this.mode === 'webserial-direct' || this.mode === 'webserial-bridge') {
+    if (isHardwareKlineMode(this.mode)) {
       await this.sendRawBytes(seedReq, 'Security Access Seed Request');
     } else {
       this.emitLog('TX', bytesToHex(seedReq), 'Security Access Seed Request');
@@ -611,7 +1252,7 @@ export class HondaKlineEngine {
         addr & 0xff,
       ]);
 
-      if (this.mode === 'webserial-direct' || this.mode === 'webserial-bridge') {
+      if (isHardwareKlineMode(this.mode)) {
         await this.sendRawBytes(header, `Write Block ${i + 1}/${blockCount}`);
         await sleep(32);
       } else {
@@ -642,6 +1283,7 @@ export class HondaKlineEngine {
     }
     const prevMode = this.mode;
     this.mode = 'disconnected';
+    this.usbAbort = true;
 
     try {
       if (this.reader) {
@@ -669,6 +1311,20 @@ export class HondaKlineEngine {
       }
     } catch {
       this.port = null;
+    }
+
+    try {
+      if (this.usbDevice) {
+        try {
+          await this.usbDevice.releaseInterface(this.usbInterfaceNum);
+        } catch {
+          // Ignore release failure
+        }
+        await this.usbDevice.close();
+        this.usbDevice = null;
+      }
+    } catch {
+      this.usbDevice = null;
     }
 
     if (prevMode !== 'disconnected') {

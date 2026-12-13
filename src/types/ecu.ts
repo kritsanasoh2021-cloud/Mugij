@@ -209,7 +209,12 @@ export interface SerialPacketLog {
   checksumOk?: boolean;
 }
 
-export type ConnectionMode = 'disconnected' | 'webserial-direct' | 'webserial-bridge' | 'bench-sim';
+export type ConnectionMode =
+  | 'disconnected'
+  | 'webserial-direct'
+  | 'webusb-ftdi'
+  | 'webserial-bridge'
+  | 'bench-sim';
 
 export interface AutoTuneConstraints {
   minEctTemp: number;

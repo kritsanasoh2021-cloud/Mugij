@@ -2309,7 +2309,7 @@ const EOT_TEMP_POINTS = [-20, 0, 20, 40, 60, 80, 100, 115, 130, 145];
 const IAT_TEMP_POINTS = [-10, 0, 15, 25, 35, 45, 55, 65, 75, 85];
 
 function buildXdfXmlForPreset(spec: HondaModelPresetSpec): string {
-  const isTpsColsRpmRows = spec.axisOrientation === 'tps-x-rpm-y';
+  const isTpsColsRpmRows = spec.axisOrientation !== 'rpm-x-tps-y';
   const rows = isTpsColsRpmRows ? spec.maxRpmAxis.length : spec.tpsAxis.length;
   const cols = isTpsColsRpmRows ? spec.tpsAxis.length : spec.maxRpmAxis.length;
 
@@ -2388,46 +2388,46 @@ ${tpsLabels}
 
   <XDFTABLE uniqueid="tps-axis-table">
     <title>TPS (ตารางเปอร์เซ็นคันเร่ง)</title>
-    <description>จุดอ้างอิงเปอร์เซ็นต์เปิดลิ้นเร่ง (${tpsAxisCols} จุด) สำหรับแกนแนวตั้งของตารางจูน</description>
+    <description>จุดอ้างอิงเปอร์เซ็นต์เปิดลิ้นเร่ง (${tpsAxisCols} จุด) สำหรับแกนแนวนอน (X) ของตารางจูน</description>
     <XDFAXIS id="x" uniqueid="0x0">
-      <units>TPS %</units>
-      <decimalpl>0</decimalpl>
-      <LABEL index="0" value="1" />
-    </XDFAXIS>
-    <XDFAXIS id="y" uniqueid="0x0">
       <units>จุดที่</units>
       <decimalpl>0</decimalpl>
 ${tpsPointIndices}
+    </XDFAXIS>
+    <XDFAXIS id="y" uniqueid="0x0">
+      <units>TPS %</units>
+      <decimalpl>0</decimalpl>
+      <LABEL index="0" value="1" />
     </XDFAXIS>
     <XDFAXIS id="z">
       <units>%</units>
       <decimalpl>1</decimalpl>
       <min>0.0</min>
       <max>100.0</max>
-      <EMBEDDEDDATA mmedaddress="0x3800" mmedelementsizebits="16" mmedrowcount="${tpsAxisCols}" mmedcolcount="1" mmedtypeflags="0x00" />
+      <EMBEDDEDDATA mmedaddress="0x3800" mmedelementsizebits="16" mmedrowcount="1" mmedcolcount="${tpsAxisCols}" mmedtypeflags="0x00" />
       <MATH equation="X*0.1" />
     </XDFAXIS>
   </XDFTABLE>
 
   <XDFTABLE uniqueid="rpm-axis-table">
     <title>RPM (ตารางรอบเครื่องยนต์)</title>
-    <description>จุดอ้างอิงรอบเครื่องยนต์ (${rpmAxisRows} จุด) สำหรับแกนแนวนอนของตารางน้ำมันและไฟจุดระเบิด</description>
+    <description>จุดอ้างอิงรอบเครื่องยนต์ (${rpmAxisRows} จุด) สำหรับแกนแนวตั้ง (Y) ของตารางน้ำมันและไฟจุดระเบิด</description>
     <XDFAXIS id="x" uniqueid="0x0">
-      <units>จุดที่</units>
-      <decimalpl>0</decimalpl>
-${rpmPointIndices}
-    </XDFAXIS>
-    <XDFAXIS id="y" uniqueid="0x0">
       <units>RPM</units>
       <decimalpl>0</decimalpl>
       <LABEL index="0" value="1" />
+    </XDFAXIS>
+    <XDFAXIS id="y" uniqueid="0x0">
+      <units>จุดที่</units>
+      <decimalpl>0</decimalpl>
+${rpmPointIndices}
     </XDFAXIS>
     <XDFAXIS id="z">
       <units>RPM</units>
       <decimalpl>0</decimalpl>
       <min>500</min>
       <max>16000</max>
-      <EMBEDDEDDATA mmedaddress="0x3880" mmedelementsizebits="16" mmedrowcount="1" mmedcolcount="${rpmAxisRows}" mmedtypeflags="0x00" />
+      <EMBEDDEDDATA mmedaddress="0x3880" mmedelementsizebits="16" mmedrowcount="${rpmAxisRows}" mmedcolcount="1" mmedtypeflags="0x00" />
       <MATH equation="X" />
     </XDFAXIS>
   </XDFTABLE>
@@ -2798,7 +2798,7 @@ export function createProjectFromPreset(spec: HondaModelPresetSpec): EcuProject 
     bytes[i] = (i * 37 + spec.displacementCc) & 0xff;
   }
 
-  const isTpsColsRpmRows = spec.axisOrientation === 'tps-x-rpm-y';
+  const isTpsColsRpmRows = spec.axisOrientation !== 'rpm-x-tps-y';
   const rows = isTpsColsRpmRows ? spec.maxRpmAxis.length : spec.tpsAxis.length;
   const cols = isTpsColsRpmRows ? spec.tpsAxis.length : spec.maxRpmAxis.length;
 
@@ -2820,10 +2820,10 @@ export function createProjectFromPreset(spec: HondaModelPresetSpec): EcuProject 
   const afrTable = xdf.tables.find((t) => t.id === 'target-afr-map');
 
   if (tpsAxisTable) {
-    spec.tpsAxis.forEach((tps, r) => writeTableCell(bytes, tpsAxisTable, r, 0, tps));
+    spec.tpsAxis.forEach((tps, c) => writeTableCell(bytes, tpsAxisTable, 0, c, tps));
   }
   if (rpmAxisTable) {
-    spec.maxRpmAxis.forEach((rpm, c) => writeTableCell(bytes, rpmAxisTable, 0, c, rpm));
+    spec.maxRpmAxis.forEach((rpm, r) => writeTableCell(bytes, rpmAxisTable, r, 0, rpm));
   }
   if (eotTable) {
     const eotVals = [42.0, 28.0, 14.0, 5.0, 1.5, 0.0, 0.0, 2.5, 6.0, 10.0];

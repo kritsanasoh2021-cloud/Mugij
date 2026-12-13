@@ -141,15 +141,20 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
   const [showDiff, setShowDiff] = useState(false);
   const [showAfrOverlay, setShowAfrOverlay] = useState(true);
   const [visitHeatEmphasis, setVisitHeatEmphasis] = useState<'overlay' | 'pure-heat'>('overlay');
+  const [transposeView, setTransposeView] = useState(false);
   const [showParamTree, setShowParamTree] = useState(true);
   const [treeFlagsOpen, setTreeFlagsOpen] = useState(true);
   const [treeTablesOpen, setTreeTablesOpen] = useState(true);
   const [treeScalarsOpen, setTreeScalarsOpen] = useState(false);
   const [paramMenuOpen, setParamMenuOpen] = useState(false);
   const paramMenuRef = useRef<HTMLDivElement>(null);
+  const tbodyRef = useRef<HTMLTableSectionElement>(null);
   const [selectedCells, setSelectedCells] = useState<CellCoord[]>([{ row: 0, col: 0 }]);
   const [anchorCell, setAnchorCell] = useState<CellCoord | null>({ row: 0, col: 0 });
   const [isDraggingCells, setIsDraggingCells] = useState(false);
+  const isDraggingRef = useRef(false);
+  const anchorCellRef = useRef<CellCoord | null>({ row: 0, col: 0 });
+  const dragCoordScaleRef = useRef<number>(1);
   const [touchMode, setTouchMode] = useState<'select' | 'scroll'>('select');
   const [rangeTapMode, setRangeTapMode] = useState(false);
   const lastTapRef = useRef<{ row: number; col: number; time: number } | null>(null);
@@ -175,12 +180,22 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
     setSelection(next);
     setSelectedCells([{ row: 0, col: 0 }]);
     setAnchorCell({ row: 0, col: 0 });
+    anchorCellRef.current = { row: 0, col: 0 };
+    isDraggingRef.current = false;
+    setIsDraggingCells(false);
     setEditingCell(null);
     setParamMenuOpen(false);
   };
 
   useEffect(() => {
-    const onUp = () => setIsDraggingCells(false);
+    anchorCellRef.current = anchorCell;
+  }, [anchorCell]);
+
+  useEffect(() => {
+    const onUp = () => {
+      isDraggingRef.current = false;
+      setIsDraggingCells(false);
+    };
     const onDown = (e: MouseEvent) => {
       if (paramMenuRef.current && !paramMenuRef.current.contains(e.target as Node)) {
         setParamMenuOpen(false);
@@ -433,6 +448,221 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
     };
   }, [project, activeTable, supportsAfrOverlay, workingMatrix, xLabels, yLabels, sessionTelemetryLog]);
 
+  const canTranspose = Boolean(activeTable && activeTable.rows > 1 && activeTable.cols > 1);
+  const isTransposed = Boolean(canTranspose && transposeView);
+
+  const dispWorkingMatrix = useMemo(() => {
+    if (!isTransposed || workingMatrix.length === 0) return workingMatrix;
+    const rows = workingMatrix.length;
+    const cols = workingMatrix[0]?.length || 0;
+    return Array.from({ length: cols }, (_, c) =>
+      Array.from({ length: rows }, (__, r) => workingMatrix[r]?.[c] ?? 0)
+    );
+  }, [workingMatrix, isTransposed]);
+
+  const dispStockMatrix = useMemo(() => {
+    if (!isTransposed || stockMatrix.length === 0) return stockMatrix;
+    const rows = stockMatrix.length;
+    const cols = stockMatrix[0]?.length || 0;
+    return Array.from({ length: cols }, (_, c) =>
+      Array.from({ length: rows }, (__, r) => stockMatrix[r]?.[c] ?? 0)
+    );
+  }, [stockMatrix, isTransposed]);
+
+  const dispXLabels = isTransposed ? yLabels : xLabels;
+  const dispYLabels = isTransposed ? xLabels : yLabels;
+  const dispXAxis = activeTable ? (isTransposed ? activeTable.yAxis : activeTable.xAxis) : null;
+  const dispYAxis = activeTable ? (isTransposed ? activeTable.xAxis : activeTable.yAxis) : null;
+  const dispLiveTrace = useMemo(() => {
+    if (!liveTrace) return null;
+    return isTransposed ? { row: liveTrace.col, col: liveTrace.row } : liveTrace;
+  }, [liveTrace, isTransposed]);
+
+  const dispVisited3D = useMemo(() => {
+    if (!isTransposed) return afrHistoryOverlay.visitedList;
+    return afrHistoryOverlay.visitedList.map((v) => ({
+      ...v,
+      row: v.col,
+      col: v.row,
+    }));
+  }, [afrHistoryOverlay.visitedList, isTransposed]);
+
+  const toRomCoord = (dispRow: number, dispCol: number): CellCoord =>
+    isTransposed ? { row: dispCol, col: dispRow } : { row: dispRow, col: dispCol };
+
+  const calibrateCoordScale = (targetEl: HTMLElement, clientX: number, clientY: number) => {
+    const rect = targetEl.getBoundingClientRect();
+    if (
+      clientX >= rect.left - 2 &&
+      clientX <= rect.right + 2 &&
+      clientY >= rect.top - 2 &&
+      clientY <= rect.bottom + 2
+    ) {
+      dragCoordScaleRef.current = 1;
+      return;
+    }
+    const cssZoomStr = getComputedStyle(document.documentElement).getPropertyValue('--app-zoom');
+    const appZoom = parseFloat(cssZoomStr) || 1;
+    if (appZoom > 0.1 && appZoom !== 1) {
+      const sx = clientX / appZoom;
+      const sy = clientY / appZoom;
+      if (
+        sx >= rect.left - 4 &&
+        sx <= rect.right + 4 &&
+        sy >= rect.top - 4 &&
+        sy <= rect.bottom + 4
+      ) {
+        dragCoordScaleRef.current = 1 / appZoom;
+        return;
+      }
+      const mx = clientX * appZoom;
+      const my = clientY * appZoom;
+      if (
+        mx >= rect.left - 4 &&
+        mx <= rect.right + 4 &&
+        my >= rect.top - 4 &&
+        my <= rect.bottom + 4
+      ) {
+        dragCoordScaleRef.current = appZoom;
+        return;
+      }
+    }
+    dragCoordScaleRef.current = 1;
+  };
+
+  const findCellAtClientPoint = (clientX: number, clientY: number): CellCoord | null => {
+    const tbody = tbodyRef.current;
+    if (!tbody) return null;
+    const scale = dragCoordScaleRef.current || 1;
+    const px = clientX * scale;
+    const py = clientY * scale;
+
+    const cells = tbody.querySelectorAll<HTMLTableCellElement>('td[data-cell-row]');
+    let nearest: CellCoord | null = null;
+    let bestDist2 = Infinity;
+
+    for (let i = 0; i < cells.length; i++) {
+      const el = cells[i];
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom) {
+        const r = Number(el.dataset.cellRow);
+        const c = Number(el.dataset.cellCol);
+        if (!Number.isNaN(r) && !Number.isNaN(c)) return { row: r, col: c };
+      }
+      const dx = px < rect.left ? rect.left - px : px > rect.right ? px - rect.right : 0;
+      const dy = py < rect.top ? rect.top - py : py > rect.bottom ? py - rect.bottom : 0;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestDist2) {
+        bestDist2 = d2;
+        const r = Number(el.dataset.cellRow);
+        const c = Number(el.dataset.cellCol);
+        if (!Number.isNaN(r) && !Number.isNaN(c)) nearest = { row: r, col: c };
+      }
+    }
+    return nearest;
+  };
+
+  const selectRange = (a: CellCoord, b: CellCoord) => {
+    const rMin = Math.min(a.row, b.row);
+    const rMax = Math.max(a.row, b.row);
+    const cMin = Math.min(a.col, b.col);
+    const cMax = Math.max(a.col, b.col);
+    const list: CellCoord[] = [];
+    for (let r = rMin; r <= rMax; r++) {
+      for (let c = cMin; c <= cMax; c++) {
+        list.push({ row: r, col: c });
+      }
+    }
+    setSelectedCells(list);
+  };
+
+  // Native non-passive touch listeners so single-finger drag selection never gets hijacked by Android Chrome scroll after ~2 cells
+  useEffect(() => {
+    const tbody = tbodyRef.current;
+    if (!tbody || viewMode !== 'table' || selection.kind !== 'table') return;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (touchMode !== 'select' || rangeTapMode) return;
+      if (e.touches.length !== 1) {
+        isDraggingRef.current = false;
+        setIsDraggingCells(false);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target?.tagName === 'INPUT') return;
+      const td = target?.closest('td[data-cell-row]') as HTMLTableCellElement | null;
+      if (!td) return;
+
+      const r = Number(td.dataset.cellRow);
+      const c = Number(td.dataset.cellCol);
+      if (Number.isNaN(r) || Number.isNaN(c)) return;
+
+      e.preventDefault();
+
+      const now = Date.now();
+      if (
+        lastTapRef.current &&
+        lastTapRef.current.row === r &&
+        lastTapRef.current.col === c &&
+        now - lastTapRef.current.time < 360
+      ) {
+        lastTapRef.current = null;
+        isDraggingRef.current = false;
+        setIsDraggingCells(false);
+        const cur = dispWorkingMatrix[r]?.[c] ?? 0;
+        setEditingCell({ row: r, col: c });
+        setEditDraft(cur.toFixed(activeTable?.decimalPlaces ?? 2));
+        return;
+      }
+      lastTapRef.current = { row: r, col: c, time: now };
+
+      const touch = e.touches[0];
+      calibrateCoordScale(td, touch.clientX, touch.clientY);
+      const coord = { row: r, col: c };
+      anchorCellRef.current = coord;
+      isDraggingRef.current = true;
+      setAnchorCell(coord);
+      setSelectedCells([coord]);
+      setIsDraggingCells(true);
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (!isDraggingRef.current || touchMode !== 'select' || rangeTapMode) return;
+      if (e.touches.length !== 1) {
+        isDraggingRef.current = false;
+        setIsDraggingCells(false);
+        return;
+      }
+      e.preventDefault();
+      const anchor = anchorCellRef.current;
+      if (!anchor) return;
+      const touch = e.touches[0];
+      const hit = findCellAtClientPoint(touch.clientX, touch.clientY);
+      if (hit) {
+        selectRange(anchor, hit);
+      }
+    };
+
+    const handleTouchEnd = () => {
+      if (isDraggingRef.current) {
+        isDraggingRef.current = false;
+        setIsDraggingCells(false);
+      }
+    };
+
+    tbody.addEventListener('touchstart', handleTouchStart, { passive: false });
+    tbody.addEventListener('touchmove', handleTouchMove, { passive: false });
+    tbody.addEventListener('touchend', handleTouchEnd);
+    tbody.addEventListener('touchcancel', handleTouchEnd);
+    return () => {
+      tbody.removeEventListener('touchstart', handleTouchStart);
+      tbody.removeEventListener('touchmove', handleTouchMove);
+      tbody.removeEventListener('touchend', handleTouchEnd);
+      tbody.removeEventListener('touchcancel', handleTouchEnd);
+    };
+  });
+
   if (!project) {
     return (
       <div className="h-full flex flex-col items-center justify-center p-6 text-center">
@@ -451,36 +681,23 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
   const isCellSelected = (r: number, c: number) =>
     selectedCells.some((cell) => cell.row === r && cell.col === c);
 
-  const selectRange = (a: CellCoord, b: CellCoord) => {
-    const rMin = Math.min(a.row, b.row);
-    const rMax = Math.max(a.row, b.row);
-    const cMin = Math.min(a.col, b.col);
-    const cMax = Math.max(a.col, b.col);
-    const list: CellCoord[] = [];
-    for (let r = rMin; r <= rMax; r++) {
-      for (let c = cMin; c <= cMax; c++) {
-        list.push({ row: r, col: c });
-      }
-    }
-    setSelectedCells(list);
-  };
-
   const applyBatchMath = (mode: 'add' | 'sub' | 'pctUp' | 'pctDown' | 'set') => {
     if (!activeTable || selectedCells.length === 0) return;
     const param = parseFloat(batchInput);
     if (Number.isNaN(param)) return;
 
     const updates = selectedCells.map(({ row, col }) => {
-      const cur = workingMatrix[row]?.[col] ?? 0;
+      const cur = dispWorkingMatrix[row]?.[col] ?? 0;
       let next = cur;
       if (mode === 'add') next = cur + param;
       else if (mode === 'sub') next = cur - param;
       else if (mode === 'pctUp') next = cur * (1 + param / 100);
       else if (mode === 'pctDown') next = cur * (1 - param / 100);
       else if (mode === 'set') next = param;
+      const rom = toRomCoord(row, col);
       return {
-        row,
-        col,
+        row: rom.row,
+        col: rom.col,
         value: Number(next.toFixed(activeTable.decimalPlaces)),
       };
     });
@@ -496,10 +713,10 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
     const cMin = Math.min(...cols);
     const cMax = Math.max(...cols);
 
-    const v00 = workingMatrix[rMin]?.[cMin] ?? 0;
-    const v01 = workingMatrix[rMin]?.[cMax] ?? 0;
-    const v10 = workingMatrix[rMax]?.[cMin] ?? 0;
-    const v11 = workingMatrix[rMax]?.[cMax] ?? 0;
+    const v00 = dispWorkingMatrix[rMin]?.[cMin] ?? 0;
+    const v01 = dispWorkingMatrix[rMin]?.[cMax] ?? 0;
+    const v10 = dispWorkingMatrix[rMax]?.[cMin] ?? 0;
+    const v11 = dispWorkingMatrix[rMax]?.[cMax] ?? 0;
 
     const updates: { row: number; col: number; value: number }[] = [];
     for (let r = rMin; r <= rMax; r++) {
@@ -509,9 +726,10 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
         const top = v00 + (v01 - v00) * tx;
         const bot = v10 + (v11 - v10) * tx;
         const val = top + (bot - top) * ty;
+        const rom = toRomCoord(r, c);
         updates.push({
-          row: r,
-          col: c,
+          row: rom.row,
+          col: rom.col,
           value: Number(val.toFixed(activeTable.decimalPlaces)),
         });
       }
@@ -521,11 +739,14 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
 
   const revertSelectedToStock = () => {
     if (!activeTable || selectedCells.length === 0) return;
-    const updates = selectedCells.map(({ row, col }) => ({
-      row,
-      col,
-      value: stockMatrix[row]?.[col] ?? 0,
-    }));
+    const updates = selectedCells.map(({ row, col }) => {
+      const rom = toRomCoord(row, col);
+      return {
+        row: rom.row,
+        col: rom.col,
+        value: dispStockMatrix[row]?.[col] ?? 0,
+      };
+    });
     onUpdateTableCells(activeTable.id, updates);
   };
 
@@ -533,10 +754,23 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
     if (!activeTable || !editingCell) return;
     const val = parseFloat(editDraft);
     if (!Number.isNaN(val)) {
+      const rom = toRomCoord(editingCell.row, editingCell.col);
       onUpdateTableCells(activeTable.id, [
-        { row: editingCell.row, col: editingCell.col, value: val },
+        { row: rom.row, col: rom.col, value: val },
       ]);
     }
+    setEditingCell(null);
+  };
+
+  const handleToggleTranspose = () => {
+    if (!canTranspose) return;
+    setTransposeView((prev) => !prev);
+    setSelectedCells((prev) => prev.map((cell) => ({ row: cell.col, col: cell.row })));
+    setAnchorCell((prev) => {
+      const next = prev ? { row: prev.col, col: prev.row } : { row: 0, col: 0 };
+      anchorCellRef.current = next;
+      return next;
+    });
     setEditingCell(null);
   };
 
@@ -616,7 +850,7 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
 
           {selection.kind === 'table' && activeTable && (
             <span className="text-[11px] font-mono-tabular text-slate-400 shrink-0">
-              ({activeTable.rows}×{activeTable.cols} · {activeTable.units}) · เลือก{' '}
+              ({dispWorkingMatrix.length}×{dispWorkingMatrix[0]?.length || activeTable.cols} · {activeTable.units}) · เลือก{' '}
               {selectedCells.length} เซลล์
             </span>
           )}
@@ -1200,11 +1434,13 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          const rCount = workingMatrix.length;
-                          const cCount = workingMatrix[0]?.length || 0;
+                          const rCount = dispWorkingMatrix.length;
+                          const cCount = dispWorkingMatrix[0]?.length || 0;
                           if (rCount > 0 && cCount > 0) {
-                            setAnchorCell({ row: 0, col: 0 });
-                            selectRange({ row: 0, col: 0 }, { row: rCount - 1, col: cCount - 1 });
+                            const origin = { row: 0, col: 0 };
+                            anchorCellRef.current = origin;
+                            setAnchorCell(origin);
+                            selectRange(origin, { row: rCount - 1, col: cCount - 1 });
                           }
                         }}
                         className="px-2 py-0.5 rounded bg-[#171C28] hover:bg-[#22293B] border border-[#2C364C] text-slate-300 font-medium cursor-pointer"
@@ -1213,12 +1449,28 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                         ครอบทั้งหมด
                       </button>
 
+                      {canTranspose && (
+                        <button
+                          type="button"
+                          onClick={handleToggleTranspose}
+                          className={`px-2 py-0.5 rounded border font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                            isTransposed
+                              ? 'bg-cyan-600/25 border-cyan-500 text-cyan-200'
+                              : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
+                          }`}
+                          title="สลับแกนแนวตั้ง (Y) กับแนวนอน (X) สำหรับตารางที่แกนสลับกัน"
+                        >
+                          <ArrowLeftRight className="w-3 h-3" />
+                          <span>สลับแกน X↔Y</span>
+                        </button>
+                      )}
+
                       {selectedCells.length === 1 && (
                         <button
                           type="button"
                           onClick={() => {
                             const cell = selectedCells[0];
-                            const cur = workingMatrix[cell.row]?.[cell.col] ?? 0;
+                            const cur = dispWorkingMatrix[cell.row]?.[cell.col] ?? 0;
                             setEditingCell(cell);
                             setEditDraft(cur.toFixed(activeTable.decimalPlaces));
                           }}
@@ -1234,8 +1486,19 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex-1 overflow-auto p-2">
+                  <div
+                    style={{
+                      touchAction: touchMode === 'select' && !rangeTapMode ? 'none' : 'pan-x pan-y',
+                      WebkitUserSelect: 'none',
+                    }}
+                    className={`flex-1 overflow-auto p-2 select-none ${
+                      touchMode === 'select' && !rangeTapMode ? 'touch-none' : 'touch-pan-x touch-pan-y'
+                    }`}
+                  >
                     <table
+                      style={{
+                        touchAction: touchMode === 'select' && !rangeTapMode ? 'none' : 'pan-x pan-y',
+                      }}
                       className={`w-max min-w-full border-collapse font-mono-tabular select-none ${
                         isDenseGrid ? 'text-[10.5px]' : 'text-xs'
                       }`}
@@ -1244,34 +1507,39 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                         <tr>
                           <th
                             onClick={() => {
-                              const rCount = workingMatrix.length;
-                              const cCount = workingMatrix[0]?.length || 0;
+                              const rCount = dispWorkingMatrix.length;
+                              const cCount = dispWorkingMatrix[0]?.length || 0;
                               if (rCount > 0 && cCount > 0) {
-                                setAnchorCell({ row: 0, col: 0 });
-                                selectRange({ row: 0, col: 0 }, { row: rCount - 1, col: cCount - 1 });
+                                const origin = { row: 0, col: 0 };
+                                anchorCellRef.current = origin;
+                                setAnchorCell(origin);
+                                selectRange(origin, { row: rCount - 1, col: cCount - 1 });
                               }
                             }}
                             className={`sticky top-0 left-0 z-20 bg-[#0D1018] hover:bg-[#171E2E] border border-[#242B3B] text-slate-300 text-left whitespace-nowrap cursor-pointer ${
                               isDenseGrid ? 'px-1.5 py-1 text-[9.5px]' : 'px-2 py-1.5 text-[10px]'
                             }`}
-                            title={`คลิก/แตะเพื่อครอบทั้งตาราง · แนวตั้ง: ${activeTable.yAxis.units} · แนวนอน: ${activeTable.xAxis.units}`}
+                            title={`คลิก/แตะเพื่อครอบทั้งตาราง · แนวตั้ง (Y): ${dispYAxis?.units || activeTable.yAxis.units} · แนวนอน (X): ${dispXAxis?.units || activeTable.xAxis.units}`}
                           >
-                            {activeTable.yAxis.units} \ {activeTable.xAxis.units}
+                            {dispYAxis?.units || activeTable.yAxis.units} \ {dispXAxis?.units || activeTable.xAxis.units}
                           </th>
-                          {xLabels.map((xVal, c) => {
-                            const isLiveCol = liveTrace?.col === c;
+                          {dispXLabels.map((xVal, c) => {
+                            const isLiveCol = dispLiveTrace?.col === c;
+                            const xDec = dispXAxis?.decimalPlaces ?? activeTable.xAxis.decimalPlaces;
                             const formattedX =
-                              activeTable.xAxis.decimalPlaces > 0 && Number.isFinite(xVal)
-                                ? xVal.toFixed(activeTable.xAxis.decimalPlaces)
+                              xDec > 0 && Number.isFinite(xVal)
+                                ? xVal.toFixed(xDec)
                                 : xVal;
                             return (
                               <th
                                 key={c}
                                 onClick={() => {
-                                  const rCount = workingMatrix.length;
+                                  const rCount = dispWorkingMatrix.length;
                                   if (rCount > 0) {
-                                    setAnchorCell({ row: 0, col: c });
-                                    selectRange({ row: 0, col: c }, { row: rCount - 1, col: c });
+                                    const origin = { row: 0, col: c };
+                                    anchorCellRef.current = origin;
+                                    setAnchorCell(origin);
+                                    selectRange(origin, { row: rCount - 1, col: c });
                                   }
                                 }}
                                 title={`แตะเพื่อครอบทั้งคอลัมน์ ${formattedX}`}
@@ -1292,30 +1560,40 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                         </tr>
                       </thead>
                       <tbody
-                        className={touchMode === 'select' ? 'touch-none' : 'touch-auto'}
+                        ref={tbodyRef}
+                        style={{
+                          touchAction: touchMode === 'select' && !rangeTapMode ? 'none' : 'pan-x pan-y',
+                        }}
+                        className={touchMode === 'select' && !rangeTapMode ? 'touch-none select-none' : 'touch-pan-x touch-pan-y select-none'}
+                        onContextMenu={(e) => {
+                          if (touchMode === 'select') e.preventDefault();
+                        }}
                         onPointerMove={(e) => {
+                          if (e.pointerType === 'touch') return;
                           if (!isDraggingCells || !anchorCell) return;
-                          const hit = document
-                            .elementFromPoint(e.clientX, e.clientY)
-                            ?.closest('[data-cell-row]') as HTMLElement | null;
-                          if (!hit) return;
-                          const r = Number(hit.dataset.cellRow);
-                          const c = Number(hit.dataset.cellCol);
-                          if (!Number.isNaN(r) && !Number.isNaN(c)) {
-                            selectRange(anchorCell, { row: r, col: c });
+                          const hit = findCellAtClientPoint(e.clientX, e.clientY);
+                          if (hit) {
+                            selectRange(anchorCell, hit);
                           }
                         }}
-                        onPointerUp={() => setIsDraggingCells(false)}
-                        onPointerCancel={() => setIsDraggingCells(false)}
+                        onPointerUp={() => {
+                          isDraggingRef.current = false;
+                          setIsDraggingCells(false);
+                        }}
+                        onPointerCancel={() => {
+                          isDraggingRef.current = false;
+                          setIsDraggingCells(false);
+                        }}
                       >
-                        {workingMatrix.map((rowVals, r) => {
-                          const isLiveRow = liveTrace?.row === r;
-                          const rawYVal = yLabels[r];
+                        {dispWorkingMatrix.map((rowVals, r) => {
+                          const isLiveRow = dispLiveTrace?.row === r;
+                          const rawYVal = dispYLabels[r];
+                          const yDec = dispYAxis?.decimalPlaces ?? activeTable.yAxis.decimalPlaces;
                           const formattedY =
                             rawYVal !== undefined &&
-                            activeTable.yAxis.decimalPlaces > 0 &&
+                            yDec > 0 &&
                             Number.isFinite(rawYVal)
-                              ? rawYVal.toFixed(activeTable.yAxis.decimalPlaces)
+                              ? rawYVal.toFixed(yDec)
                               : rawYVal;
                           return (
                           <tr key={r}>
@@ -1323,8 +1601,10 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                               onClick={() => {
                                 const cCount = rowVals.length;
                                 if (cCount > 0) {
-                                  setAnchorCell({ row: r, col: 0 });
-                                  selectRange({ row: r, col: 0 }, { row: r, col: cCount - 1 });
+                                  const origin = { row: r, col: 0 };
+                                  anchorCellRef.current = origin;
+                                  setAnchorCell(origin);
+                                  selectRange(origin, { row: r, col: cCount - 1 });
                                 }
                               }}
                               title={`แตะเพื่อครอบทั้งแถว ${formattedY}`}
@@ -1341,15 +1621,16 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                               {formattedY}
                             </th>
                             {rowVals.map((val, c) => {
-                              const stockVal = stockMatrix[r]?.[c] ?? val;
+                              const romCoord = toRomCoord(r, c);
+                              const stockVal = dispStockMatrix[r]?.[c] ?? val;
                               const diff = val - stockVal;
                               const selected = isCellSelected(r, c);
                               const isLive =
-                                liveTrace?.row === r && liveTrace?.col === c;
+                                dispLiveTrace?.row === r && dispLiveTrace?.col === c;
                               const isEditing =
                                 editingCell?.row === r && editingCell?.col === c;
                               const afrHist = showAfrOverlay
-                                ? afrHistoryOverlay.grid[r]?.[c] ?? null
+                                ? afrHistoryOverlay.grid[romCoord.row]?.[romCoord.col] ?? null
                                 : null;
                               const hasVisitedAfr = afrHist !== null && afrHist.hits > 0;
                               const visitIntensity = afrHist?.visitIntensity ?? 0;
@@ -1407,47 +1688,27 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                                   data-cell-row={r}
                                   data-cell-col={c}
                                   onPointerDown={(e) => {
+                                    if (e.pointerType === 'touch' && touchMode === 'select' && !rangeTapMode) {
+                                      return;
+                                    }
                                     if ((e.target as HTMLElement).tagName === 'INPUT') return;
                                     if (rangeTapMode && anchorCell) {
                                       selectRange(anchorCell, { row: r, col: c });
                                       return;
                                     }
-                                    if (e.pointerType === 'mouse') {
+                                    if (e.pointerType === 'mouse' || e.pointerType === 'pen') {
                                       if (e.shiftKey && anchorCell) {
                                         selectRange(anchorCell, { row: r, col: c });
                                       } else {
-                                        setAnchorCell({ row: r, col: c });
-                                        setSelectedCells([{ row: r, col: c }]);
+                                        calibrateCoordScale(e.currentTarget, e.clientX, e.clientY);
+                                        const coord = { row: r, col: c };
+                                        anchorCellRef.current = coord;
+                                        isDraggingRef.current = true;
+                                        setAnchorCell(coord);
+                                        setSelectedCells([coord]);
                                         setIsDraggingCells(true);
                                       }
                                       return;
-                                    }
-                                    // Touch / Pen handling
-                                    const now = Date.now();
-                                    if (
-                                      lastTapRef.current &&
-                                      lastTapRef.current.row === r &&
-                                      lastTapRef.current.col === c &&
-                                      now - lastTapRef.current.time < 360
-                                    ) {
-                                      lastTapRef.current = null;
-                                      setEditingCell({ row: r, col: c });
-                                      setEditDraft(val.toFixed(activeTable.decimalPlaces));
-                                      return;
-                                    }
-                                    lastTapRef.current = { row: r, col: c, time: now };
-
-                                    if (touchMode === 'select') {
-                                      setAnchorCell({ row: r, col: c });
-                                      setSelectedCells([{ row: r, col: c }]);
-                                      setIsDraggingCells(true);
-                                      try {
-                                        e.currentTarget
-                                          .closest('tbody')
-                                          ?.setPointerCapture?.(e.pointerId);
-                                      } catch {
-                                        // Ignore capture failure
-                                      }
                                     }
                                   }}
                                   onClick={(e) => {
@@ -1624,15 +1885,14 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                             </div>
                           </div>
                           {(() => {
+                            const romSel = toRomCoord(primarySelected.row, primarySelected.col);
                             const sel =
-                              afrHistoryOverlay.grid[primarySelected.row]?.[
-                                primarySelected.col
-                              ];
+                              afrHistoryOverlay.grid[romSel.row]?.[romSel.col];
                             if (!sel) {
                               return (
                                 <span className="text-slate-500">
-                                  เซลล์ {xLabels[primarySelected.col]} {activeTable.xAxis.units} /{' '}
-                                  {yLabels[primarySelected.row]} {activeTable.yAxis.units}: ยังไม่เคยวิ่งผ่าน
+                                  เซลล์ {dispXLabels[primarySelected.col]} {dispXAxis?.units || activeTable.xAxis.units} /{' '}
+                                  {dispYLabels[primarySelected.row]} {dispYAxis?.units || activeTable.yAxis.units}: ยังไม่เคยวิ่งผ่าน
                                 </span>
                               );
                             }
@@ -1681,11 +1941,11 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
               {viewMode === '3d' && (
                 <div className="w-full min-w-0 h-full">
                   <Map3DSurface
-                    matrix={workingMatrix}
-                    xLabels={xLabels}
-                    yLabels={yLabels}
-                    xUnit={activeTable.xAxis.units}
-                    yUnit={activeTable.yAxis.units}
+                    matrix={dispWorkingMatrix}
+                    xLabels={dispXLabels}
+                    yLabels={dispYLabels}
+                    xUnit={dispXAxis?.units || activeTable.xAxis.units}
+                    yUnit={dispYAxis?.units || activeTable.yAxis.units}
                     zUnit={activeTable.units}
                     decimalPlaces={activeTable.decimalPlaces}
                     colorScheme={activeTable.colorScheme}
@@ -1694,8 +1954,8 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                       setAnchorCell({ row: r, col: c });
                       setSelectedCells([{ row: r, col: c }]);
                     }}
-                    liveTrace={liveTrace}
-                    visitedAfrCells={showAfrOverlay ? afrHistoryOverlay.visitedList : undefined}
+                    liveTrace={dispLiveTrace}
+                    visitedAfrCells={showAfrOverlay ? dispVisited3D : undefined}
                     onSwitchToTable={() => setViewMode('table')}
                   />
                 </div>
@@ -1707,19 +1967,19 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                   <div className="flex items-center justify-between mb-3">
                     <div>
                       <h2 className="text-xs font-bold text-white">
-                        กราฟเส้น 2D (เทียบแต่ละระดับ {activeTable.yAxis.units})
+                        กราฟเส้น 2D (เทียบแต่ละระดับ {dispYAxis?.units || activeTable.yAxis.units})
                       </h2>
                       <p className="text-[11px] text-slate-400">
-                        แสดงเส้นโค้งตามรอบเครื่อง ({activeTable.xAxis.units}) ตั้งแต่คันเร่งน้อยสุดถึงเปิดสุด 100%
+                        แสดงเส้นโค้งตามแกน ({dispXAxis?.units || activeTable.xAxis.units}) จากน้อยสุดถึงสูงสุด
                       </p>
                     </div>
                   </div>
                   <div className="flex-1 min-h-0">
                     <Curve2DSvg
-                      matrix={workingMatrix}
-                      xLabels={xLabels}
-                      yLabels={yLabels}
-                      yUnit={activeTable.yAxis.units}
+                      matrix={dispWorkingMatrix}
+                      xLabels={dispXLabels}
+                      yLabels={dispYLabels}
+                      yUnit={dispYAxis?.units || activeTable.yAxis.units}
                       zUnit={activeTable.units}
                       minVal={minVal}
                       maxVal={maxVal}

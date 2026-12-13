@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -58,6 +59,7 @@ export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
   const [displayLayer, setDisplayLayer] = useState<'correction' | 'target' | 'measured'>(
     'correction'
   );
+  const [transposeView, setTransposeView] = useState(false);
   const [showControllerDetail, setShowControllerDetail] = useState(false);
   const [showSafetyDetail, setShowSafetyDetail] = useState(false);
   const [constraints, setConstraints] = useState<AutoTuneConstraints>({
@@ -351,13 +353,22 @@ export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
   const curMeasuredAfr = telemetry?.afr ?? null;
   const afrDiff = curMeasuredAfr !== null ? curMeasuredAfr - curTargetAfr : null;
   const fuelScaleLabels = getSchemeScaleLabels(fuelTable.colorScheme);
-  const isDenseGrid = xLabels.length > 14 || yLabels.length > 14;
+  const canTranspose = rows > 1 && cols > 1;
+  const isTransposed = canTranspose && transposeView;
+  const dispXLabels = isTransposed ? yLabels : xLabels;
+  const dispYLabels = isTransposed ? xLabels : yLabels;
+  const dispXUnit = isTransposed ? fuelTable.yAxis.units : fuelTable.xAxis.units;
+  const dispYUnit = isTransposed ? fuelTable.xAxis.units : fuelTable.yAxis.units;
+  const dispActiveTrace = activeTrace
+    ? isTransposed
+      ? { row: activeTrace.col, col: activeTrace.row }
+      : activeTrace
+    : null;
+  const isDenseGrid = dispXLabels.length > 14 || dispYLabels.length > 14;
   const xIsTps =
-    fuelTable.xAxis.units.toLowerCase().includes('tps') ||
-    fuelTable.xAxis.units.includes('%');
+    dispXUnit.toLowerCase().includes('tps') || dispXUnit.includes('%');
   const yIsTps =
-    fuelTable.yAxis.units.toLowerCase().includes('tps') ||
-    fuelTable.yAxis.units.includes('%');
+    dispYUnit.toLowerCase().includes('tps') || dispYUnit.includes('%');
 
   return (
     <div className="h-full w-full flex flex-col gap-2 p-2.5 overflow-hidden">
@@ -621,40 +632,57 @@ export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-1 bg-[#090B10] p-0.5 rounded border border-[#242B3B]">
-            <button
-              type="button"
-              onClick={() => setDisplayLayer('correction')}
-              className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
-                displayLayer === 'correction'
-                  ? 'bg-rose-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              ค่าน้ำมัน + % ชดเชย
-            </button>
-            <button
-              type="button"
-              onClick={() => setDisplayLayer('measured')}
-              className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
-                displayLayer === 'measured'
-                  ? 'bg-rose-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              AFR ที่วัดได้ + ค่าเดิม
-            </button>
-            <button
-              type="button"
-              onClick={() => setDisplayLayer('target')}
-              className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
-                displayLayer === 'target'
-                  ? 'bg-rose-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              ตั้งค่า Target AFR
-            </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canTranspose && (
+              <button
+                type="button"
+                onClick={() => setTransposeView((v) => !v)}
+                className={`px-2 py-1 rounded border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  isTransposed
+                    ? 'bg-cyan-600/25 border-cyan-500 text-cyan-200'
+                    : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
+                }`}
+                title="สลับแกนแนวตั้ง (Y) กับแนวนอน (X)"
+              >
+                <ArrowLeftRight className="w-3 h-3" />
+                <span>สลับแกน X↔Y</span>
+              </button>
+            )}
+            <div className="flex items-center gap-1 bg-[#090B10] p-0.5 rounded border border-[#242B3B]">
+              <button
+                type="button"
+                onClick={() => setDisplayLayer('correction')}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                  displayLayer === 'correction'
+                    ? 'bg-rose-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                ค่าน้ำมัน + % ชดเชย
+              </button>
+              <button
+                type="button"
+                onClick={() => setDisplayLayer('measured')}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                  displayLayer === 'measured'
+                    ? 'bg-rose-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                AFR ที่วัดได้ + ค่าเดิม
+              </button>
+              <button
+                type="button"
+                onClick={() => setDisplayLayer('target')}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                  displayLayer === 'target'
+                    ? 'bg-rose-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                ตั้งค่า Target AFR
+              </button>
+            </div>
           </div>
         </div>
 
@@ -671,9 +699,9 @@ export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
                     isDenseGrid ? 'px-1.5 py-1 text-[9.5px]' : 'px-2 py-1.5 text-[10px]'
                   }`}
                 >
-                  {fuelTable.yAxis.units} \ {fuelTable.xAxis.units}
+                  {dispYUnit} \ {dispXUnit}
                 </th>
-                {xLabels.map((xVal, c) => (
+                {dispXLabels.map((xVal, c) => (
                   <th
                     key={c}
                     className={`sticky top-0 z-10 border whitespace-nowrap ${
@@ -681,7 +709,7 @@ export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
                         ? 'px-1 py-1 text-[10px] min-w-[46px]'
                         : 'px-1.5 py-1.5 text-[11px]'
                     } ${
-                      activeTrace?.col === c && connectionMode !== 'disconnected'
+                      dispActiveTrace?.col === c && connectionMode !== 'disconnected'
                         ? 'bg-cyan-950/75 border-cyan-400/70 text-cyan-200'
                         : 'bg-[#141925] border-[#242B3B] text-slate-200'
                     }`}
@@ -693,7 +721,7 @@ export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
               </tr>
             </thead>
             <tbody>
-              {fuelMatrix.map((rowVals, r) => (
+              {dispYLabels.map((yVal, r) => (
                 <tr key={r}>
                   <th
                     className={`sticky left-0 z-10 border text-right whitespace-nowrap ${
@@ -701,24 +729,27 @@ export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
                         ? 'px-1.5 py-0.5 text-[10px] min-w-[42px]'
                         : 'px-2 py-1 text-[11px]'
                     } ${
-                      activeTrace?.row === r && connectionMode !== 'disconnected'
+                      dispActiveTrace?.row === r && connectionMode !== 'disconnected'
                         ? 'bg-cyan-950/75 border-cyan-400/70 text-cyan-200'
                         : 'bg-[#141925] border-[#242B3B] text-slate-200'
                     }`}
                   >
-                    {yLabels[r]}
+                    {yVal}
                     {yIsTps ? '%' : ''}
                   </th>
-                  {rowVals.map((curFuel, c) => {
-                    const stockFuel = stockFuelMatrix[r]?.[c] ?? curFuel;
+                  {dispXLabels.map((_, c) => {
+                    const romR = isTransposed ? c : r;
+                    const romC = isTransposed ? r : c;
+                    const curFuel = fuelMatrix[romR]?.[romC] ?? 0;
+                    const stockFuel = stockFuelMatrix[romR]?.[romC] ?? curFuel;
                     const fuelDelta = curFuel - stockFuel;
-                    const hits = hitCounts[r]?.[c] ?? 0;
-                    const avgAfr = hits > 0 ? (afrSums[r]?.[c] ?? 0) / hits : null;
-                    const target = afrMatrix[r]?.[c] ?? 13.5;
-                    const trim = appliedTrimPct[r]?.[c] ?? 0;
+                    const hits = hitCounts[romR]?.[romC] ?? 0;
+                    const avgAfr = hits > 0 ? (afrSums[romR]?.[romC] ?? 0) / hits : null;
+                    const target = afrMatrix[romR]?.[romC] ?? 13.5;
+                    const trim = appliedTrimPct[romR]?.[romC] ?? 0;
                     const isLive =
-                      activeTrace?.row === r &&
-                      activeTrace?.col === c &&
+                      dispActiveTrace?.row === r &&
+                      dispActiveTrace?.col === c &&
                       connectionMode !== 'disconnected';
 
                     // Apply main Fuel Table color gradient to cells; in Target AFR view use AFR scale
@@ -758,8 +789,8 @@ export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
                                 if (!Number.isNaN(v)) {
                                   onUpdateTargetAfrCell(
                                     targetAfrTable?.id || 'custom-target-afr',
-                                    r,
-                                    c,
+                                    romR,
+                                    romC,
                                     v
                                   );
                                 }

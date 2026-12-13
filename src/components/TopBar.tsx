@@ -14,10 +14,11 @@ import {
   SlidersHorizontal,
   Unplug,
   Upload,
+  Usb,
   X,
 } from 'lucide-react';
 import { ConnectionMode, EcuProject, WorkspaceTab } from '../types/ecu';
-import { isWebSerialSupported } from '../engine/klineSerial';
+import { isWebSerialSupported, isWebUsbSupported } from '../engine/klineSerial';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
@@ -26,7 +27,7 @@ interface TopBarProps {
   activeProject: EcuProject | null;
   connectionMode: ConnectionMode;
   ecuIdHex: string | null;
-  onConnectWebSerial: (mode: 'webserial-direct' | 'webserial-bridge') => void;
+  onConnectWebSerial: (mode: 'auto' | 'webserial-direct' | 'webusb-ftdi' | 'webserial-bridge') => void;
   onStartBenchSim: () => void;
   onDisconnect: () => void;
   hasUnsavedChanges: boolean;
@@ -113,6 +114,8 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const currentNav = NAV_ITEMS.find((n) => n.id === activeTab) || NAV_ITEMS[0];
   const serialSupported = isWebSerialSupported();
+  const usbSupported = isWebUsbSupported();
+  const canConnectHardware = serialSupported || usbSupported;
 
   return (
     <header className="h-11 shrink-0 bg-[#0D1018] border-b border-[#242B3B] px-3 flex items-center justify-between gap-4 relative z-40">
@@ -292,6 +295,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                   ? 'Bench Test'
                   : connectionMode === 'webserial-bridge'
                   ? 'K-Line Bridge'
+                  : connectionMode === 'webusb-ftdi'
+                  ? 'USB OTG 10,400 bps'
                   : 'K-Line 10,400 bps'}
               </span>
             </div>
@@ -327,24 +332,48 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div className="flex flex-col gap-1.5">
               <button
                 type="button"
-                disabled={!serialSupported}
+                disabled={!canConnectHardware}
                 onClick={() => {
                   setConnectMenuOpen(false);
-                  onConnectWebSerial('webserial-direct');
+                  onConnectWebSerial('auto');
                 }}
                 className="w-full text-left p-2.5 rounded-md bg-[#171C28] hover:bg-[#1E2536] border border-[#293246] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-white flex items-center gap-1.5">
                     <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-                    สาย K-Line ตรง (Web Serial 10,400 bps)
+                    สาย FTDI / K-Line ตรง (10,400 bps)
                   </span>
-                  <span className="text-[10px] font-mono-tabular text-cyan-400">หลัก</span>
+                  <span className="text-[10px] font-mono-tabular text-cyan-400">
+                    {serialSupported ? 'หลัก' : 'OTG'}
+                  </span>
                 </div>
                 <p className="text-[11px] text-slate-400 mt-1 leading-snug">
-                  ใช้สาย USB FTDI / CH340 + ชิป K-Line L9637D เสียบปลั๊ก DLC 4P/6P ของรถ Honda (Wake-Up 70/120ms)
+                  ใช้สาย USB FTDI / CH340 + ชิป K-Line เสียบปลั๊ก DLC 4P/6P ของรถ Honda (เลือกพอร์ตให้อัตโนมัติทั้ง PC และ Android OTG)
                 </p>
               </button>
+
+              {usbSupported && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConnectMenuOpen(false);
+                    onConnectWebSerial('webusb-ftdi');
+                  }}
+                  className="w-full text-left p-2.5 rounded-md bg-[#171C28] hover:bg-[#1E2536] border border-cyan-500/35 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                      <Usb className="w-3.5 h-3.5 text-emerald-400" />
+                      เชื่อมต่อ FTDI ตรงผ่าน USB OTG (WebUSB)
+                    </span>
+                    <span className="text-[10px] font-mono-tabular text-emerald-400">Android/PC</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                    สั่งสาย FTDI FT232R / CP210x / CH340 โดยตรงที่ 10,400 bps + พัลส์ปลุกกล่อง 70/120ms สำหรับมือถือ OTG และเครื่องที่พอร์ต COM ไม่ทำงาน
+                  </p>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -357,18 +386,24 @@ export const TopBar: React.FC<TopBarProps> = ({
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-white flex items-center gap-1.5">
-                    <Activity className="w-3.5 h-3.5 text-emerald-400" />
+                    <Activity className="w-3.5 h-3.5 text-amber-400" />
                     K-Line Bridge Adapter (115,200 bps)
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-400 mt-1 leading-snug">
-                  สำหรับบอร์ด Arduino / ESP32 K-Line Bridge ที่จัดการไทม์มิ่ง Wake-Up ฮาร์ดแวร์ให้โดยตรง
+                  สำหรับบอร์ด Arduino / ESP32 K-Line Bridge บน PC (Web Serial)
                 </p>
               </button>
 
-              {!serialSupported && (
+              {!serialSupported && usbSupported && (
+                <div className="px-2 py-1.5 text-[11px] text-cyan-300 bg-cyan-950/35 border border-cyan-700/40 rounded">
+                  Android พร้อมใช้สาย FTDI ผ่าน WebUSB OTG แล้ว · เปิดหน้านี้ใน Chrome ปกติและเปิด OTG ในตั้งค่ามือถือ
+                </div>
+              )}
+
+              {!serialSupported && !usbSupported && (
                 <div className="px-2 py-1.5 text-[11px] text-amber-400 bg-amber-950/30 border border-amber-800/40 rounded">
-                  เบราว์เซอร์นี้ไม่รองรับ Web Serial API (แนะนำ Chrome / Edge)
+                  เบราว์เซอร์/WebView นี้ปิดกั้น USB (กรุณาเปิดแอปด้วย Google Chrome ปกติ)
                 </div>
               )}
 

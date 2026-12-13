@@ -15,6 +15,10 @@ import {
   verifyAllChecksums,
 } from '../engine/checksumEngine';
 import {
+  isWebSerialSupported,
+  isWebUsbSupported,
+} from '../engine/klineSerial';
+import {
   ChecksumAlgorithm,
   ConnectionMode,
   EcuProject,
@@ -40,6 +44,7 @@ interface FlasherChecksumViewProps {
   onExportBin: () => void;
   onClearLogs: () => void;
   onConnectWebSerial: () => void;
+  onConnectWebUsb?: () => void;
   onConnectBridge: () => void;
   onStartBenchSim: () => void;
   onDisconnect: () => void;
@@ -92,12 +97,15 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
   onExportBin,
   onClearLogs,
   onConnectWebSerial,
+  onConnectWebUsb,
   onConnectBridge,
   onStartBenchSim,
   onDisconnect,
 }) => {
   const [interfaceFamily, setInterfaceFamily] = useState<InterfaceFamily>('ftdi');
-  const [ftdiAdapterOption, setFtdiAdapterOption] = useState<string>('ftdi-kline');
+  const [ftdiAdapterOption, setFtdiAdapterOption] = useState<string>(() =>
+    !isWebSerialSupported() && isWebUsbSupported() ? 'ftdi-webusb-otg' : 'ftdi-kline'
+  );
   const [j2534AdapterOption, setJ2534AdapterOption] = useState<string>('esp32-bridge');
   const [flashMode, setFlashMode] = useState<FlashMode>('write-flash');
 
@@ -208,6 +216,8 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
     if (interfaceFamily === 'ftdi') {
       if (ftdiAdapterOption === 'bench') {
         onStartBenchSim();
+      } else if (ftdiAdapterOption === 'ftdi-webusb-otg' && onConnectWebUsb) {
+        onConnectWebUsb();
       } else {
         onConnectWebSerial();
       }
@@ -223,6 +233,9 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
     if (connectionMode === 'disconnected') {
       if (interfaceFamily === 'ftdi' && ftdiAdapterOption === 'bench') {
         onStartBenchSim();
+      } else if (interfaceFamily === 'ftdi' && ftdiAdapterOption === 'ftdi-webusb-otg' && onConnectWebUsb) {
+        onConnectWebUsb();
+        return;
       } else if (interfaceFamily === 'j2534') {
         onConnectBridge();
         return;
@@ -310,12 +323,15 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
       : 'Read EEPROM';
 
   const battVolt = telemetry?.battVolt ?? null;
+  const isFtdiHardwareConnected =
+    connectionMode === 'webserial-direct' || connectionMode === 'webusb-ftdi';
+
   const ftdiDisplayOptions = [
-    ...(connectedPortName && connectionMode === 'webserial-direct'
+    ...(connectedPortName && isFtdiHardwareConnected
       ? [{ value: 'connected-ftdi', label: `${connectedPortName} [เชื่อมต่ออยู่]` }]
       : []),
-    { value: 'ftdi-kline', label: 'FTDI FT232R USB K-Line (10,400 bps)' },
-    { value: 'ch340-kline', label: 'WCH CH340 / CP2102 USB-K-Line (10,400 bps)' },
+    { value: 'ftdi-kline', label: 'FTDI / CH340 USB K-Line อัตโนมัติ (10,400 bps)' },
+    { value: 'ftdi-webusb-otg', label: 'FTDI / CP210x / CH340 ผ่าน USB OTG ตรง (WebUSB)' },
     { value: 'bench', label: 'Bench Dyno Simulator (โหมดทดสอบไม่มีสาย)' },
   ];
 
@@ -357,7 +373,7 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
                   </label>
                   <select
                     value={
-                      connectedPortName && connectionMode === 'webserial-direct'
+                      connectedPortName && isFtdiHardwareConnected
                         ? 'connected-ftdi'
                         : ftdiAdapterOption
                     }

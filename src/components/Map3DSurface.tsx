@@ -411,7 +411,12 @@ export const Map3DSurface: React.FC<Map3DSurfaceProps> = ({
     return best;
   };
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore capture error
+    }
     draggingRef.current = {
       active: true,
       startX: e.clientX,
@@ -422,7 +427,7 @@ export const Map3DSurface: React.FC<Map3DSurfaceProps> = ({
     };
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (draggingRef.current.active) {
       const dx = e.clientX - draggingRef.current.startX;
       const dy = e.clientY - draggingRef.current.startY;
@@ -437,7 +442,7 @@ export const Map3DSurface: React.FC<Map3DSurfaceProps> = ({
     setHoverVertex(nearest ? { row: nearest.row, col: nearest.col } : null);
   };
 
-  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (draggingRef.current.active && !draggingRef.current.moved) {
       const nearest = findNearestVertex(e.clientX, e.clientY);
       if (nearest) {
@@ -578,21 +583,23 @@ export const Map3DSurface: React.FC<Map3DSurfaceProps> = ({
       </div>
 
       {/* 3D Canvas Viewport */}
-      <div ref={containerRef} className="flex-1 min-h-0 relative select-none">
+      <div ref={containerRef} className="flex-1 min-h-0 relative select-none touch-none">
         <canvas
           ref={canvasRef}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={() => {
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={() => {
             draggingRef.current.active = false;
-            setHoverVertex(null);
+          }}
+          onPointerLeave={() => {
+            if (!draggingRef.current.active) setHoverVertex(null);
           }}
           onWheel={handleWheel}
-          className="w-full h-full block cursor-grab active:cursor-grabbing"
+          className="w-full h-full block cursor-grab active:cursor-grabbing touch-none"
         />
         <div className="absolute bottom-2 left-3 text-[10px] text-slate-400 pointer-events-none">
-          ลากเมาส์เพื่อหมุน 3D · เลื่อนลูกกลิ้งเพื่อซูม · คลิกจุดตัดเพื่อเลือกเซลล์ในตาราง
+          ลากนิ้ว/เมาส์เพื่อหมุน 3D · เลื่อนลูกกลิ้งเพื่อซูม · แตะจุดตัดเพื่อเลือกเซลล์ในตาราง
         </div>
       </div>
 
