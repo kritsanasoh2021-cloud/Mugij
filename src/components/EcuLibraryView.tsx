@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { HONDA_MODEL_PRESETS } from '../data/hondaPresets';
 import { PWAInstallHelpOverlay } from './PWAInstallHelpOverlay';
+import { detectHondaChecksumLayout } from '../engine/checksumEngine';
 import {
   decodeXdfBufferAsync,
   NO_BIN_PLACEHOLDER,
@@ -206,7 +207,9 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
       baudRate: 10400,
       klineTableId: 0x17,
       flashSizeBytes: romBytes.length,
-      checksumAlgorithm: parsedXdf.checksums[0]?.algorithm || 'keihin-16bit-sum',
+      checksumAlgorithm:
+        parsedXdf.checksums[0]?.algorithm ||
+        detectHondaChecksumLayout(romBytes).region.algorithm,
       binFileName: binName,
       xdfFileName: xdfName,
       isBuiltInPreset: false,

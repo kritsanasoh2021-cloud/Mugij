@@ -8,7 +8,7 @@ import { SmartGaugeDtcView } from './components/SmartGaugeDtcView';
 import { TopBar } from './components/TopBar';
 import { TuningWorkbenchView } from './components/TuningWorkbenchView';
 import { createProjectFromPreset, HONDA_MODEL_PRESETS } from './data/hondaPresets';
-import { fixAllChecksums } from './engine/checksumEngine';
+import { detectHondaChecksumLayout, fixAllChecksums } from './engine/checksumEngine';
 import {
   deleteProjectFromDb,
   getActiveProjectIdFromDb,
@@ -56,7 +56,15 @@ function upgradeBuiltInPresetIfNeeded(proj: EcuProject): EcuProject | null {
     fuelTbl.xAxis.address === undefined ||
     fuelTbl.yAxis.address === undefined;
   const needsTreeUpgrade = proj.xdf.tables.length < 14;
-  if (!needsAxisOrientationUpgrade && !needsTreeUpgrade) return null;
+  const expectedStoreAddr = detectHondaChecksumLayout(
+    new Uint8Array(spec.flashSizeBytes),
+    spec.checksumAlgorithm
+  ).region.storeAddress;
+  const needsChecksumUpgrade =
+    proj.checksumAlgorithm !== spec.checksumAlgorithm ||
+    proj.flashSizeBytes !== spec.flashSizeBytes ||
+    proj.xdf.checksums[0]?.storeAddress !== expectedStoreAddr;
+  if (!needsAxisOrientationUpgrade && !needsTreeUpgrade && !needsChecksumUpgrade) return null;
 
   const fresh = createProjectFromPreset(spec);
   // Preserve any user-modified cell deltas from old project onto fresh preset (transposing if axes swapped)
@@ -122,6 +130,7 @@ export default function App() {
   const [stageMode, setStageMode] = useState<
     'normal' | 'landscape-rotated' | 'portrait-rotated'
   >('normal');
+  const userExitedFullscreenRef = useRef(false);
 
   const isFullscreenSupported =
     typeof document !== 'undefined' &&
@@ -129,6 +138,31 @@ export default function App() {
       document.fullscreenEnabled ||
         (document as Document & { webkitFullscreenEnabled?: boolean }).webkitFullscreenEnabled
     );
+
+  const requestAppFullscreen = useCallback(async () => {
+    if (!isFullscreenSupported) return false;
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    if (document.fullscreenElement || doc.webkitFullscreenElement) return true;
+    const rootEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void>;
+    };
+    try {
+      if (rootEl.requestFullscreen) {
+        await rootEl.requestFullscreen({ navigationUI: 'hide' });
+      } else if (rootEl.webkitRequestFullscreen) {
+        await rootEl.webkitRequestFullscreen();
+      }
+      const ori = screen.orientation as ScreenOrientation & {
+        lock?: (orientation: string) => Promise<void>;
+      };
+      if (isCompactViewport && ori?.lock) {
+        ori.lock(preferredOrientation).catch(() => {});
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, [isFullscreenSupported, isCompactViewport, preferredOrientation]);
 
   useEffect(() => {
     const syncFullscreenState = () => {
@@ -143,6 +177,32 @@ export default function App() {
       document.removeEventListener('webkitfullscreenchange', syncFullscreenState);
     };
   }, []);
+
+  // Automatically attempt fullscreen on load (if permitted) and on first touch/interaction for mobile/compact screens
+  useEffect(() => {
+    if (!isFullscreenSupported || isFullscreen || userExitedFullscreenRef.current) return;
+
+    const isInstalledFullscreen =
+      window.matchMedia?.('(display-mode: fullscreen)').matches ||
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+
+    void requestAppFullscreen();
+
+    if (!isCompactViewport || isInstalledFullscreen) return;
+
+    const handleFirstGesture = () => {
+      if (userExitedFullscreenRef.current) return;
+      void requestAppFullscreen();
+    };
+
+    window.addEventListener('pointerdown', handleFirstGesture, { capture: true, passive: true });
+    window.addEventListener('keydown', handleFirstGesture, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstGesture, { capture: true });
+      window.removeEventListener('keydown', handleFirstGesture, { capture: true });
+    };
+  }, [isFullscreenSupported, isFullscreen, isCompactViewport, requestAppFullscreen]);
 
   useEffect(() => {
     const updateViewportStage = () => {
@@ -237,28 +297,17 @@ export default function App() {
       webkitFullscreenElement?: Element | null;
       webkitExitFullscreen?: () => Promise<void>;
     };
-    const rootEl = document.documentElement as HTMLElement & {
-      webkitRequestFullscreen?: () => Promise<void>;
-    };
     try {
       if (document.fullscreenElement || doc.webkitFullscreenElement) {
+        userExitedFullscreenRef.current = true;
         if (document.exitFullscreen) {
           await document.exitFullscreen();
         } else if (doc.webkitExitFullscreen) {
           await doc.webkitExitFullscreen();
         }
       } else {
-        if (rootEl.requestFullscreen) {
-          await rootEl.requestFullscreen({ navigationUI: 'hide' });
-        } else if (rootEl.webkitRequestFullscreen) {
-          await rootEl.webkitRequestFullscreen();
-        }
-        const ori = screen.orientation as ScreenOrientation & {
-          lock?: (orientation: string) => Promise<void>;
-        };
-        if (isCompactViewport && ori?.lock) {
-          ori.lock(preferredOrientation).catch(() => {});
-        }
+        userExitedFullscreenRef.current = false;
+        await requestAppFullscreen();
       }
     } catch {
       // Ignore fullscreen rejection in sandboxed iframes
@@ -314,7 +363,7 @@ export default function App() {
     };
   }, []);
 
-  // Initialize Web Serial K-Line Engine
+  // Initialize Web Serial / WebUSB K-Line Engine + hotplug listeners
   useEffect(() => {
     const engine = new HondaKlineEngine({
       onLog: (entry) => {
@@ -341,7 +390,11 @@ export default function App() {
       },
     });
     klineRef.current = engine;
+
+    const cleanupDisconnect = engine.registerDisconnectListeners();
+
     return () => {
+      cleanupDisconnect();
       engine.disconnect();
     };
   }, []);
@@ -679,10 +732,14 @@ export default function App() {
 
   const handleAttachBinToActive = (binFileName: string, bytes: Uint8Array) => {
     if (!activeProject) return;
+    const detected = detectHondaChecksumLayout(bytes);
+    const nextAlgo =
+      activeProject.xdf.checksums[0]?.algorithm || detected.region.algorithm;
     const updated: EcuProject = {
       ...activeProject,
       binFileName,
       flashSizeBytes: bytes.length,
+      checksumAlgorithm: nextAlgo,
       isBuiltInPreset: false,
       originalBytes: new Uint8Array(bytes),
       workingBytes: new Uint8Array(bytes),
@@ -721,22 +778,39 @@ export default function App() {
     setUndoStack([]);
   };
 
-  const handleFixChecksums = (algorithmOverride?: ChecksumAlgorithm): number => {
+  const handleFixChecksums = (
+    algorithmOverride?: ChecksumAlgorithm,
+    storeAddressOverride?: number
+  ): number => {
     if (!activeProject) return 0;
     const algo = algorithmOverride || activeProject.checksumAlgorithm;
-    const regions = activeProject.xdf.checksums.map((r) => ({
-      ...r,
-      algorithm: algo,
-    }));
     const { updatedBytes, patchedCount } = fixAllChecksums(
       activeProject.workingBytes,
-      regions,
-      algo
+      activeProject.xdf.checksums,
+      algo,
+      storeAddressOverride
     );
-    if (patchedCount > 0 || algo !== activeProject.checksumAlgorithm) {
+    const currentStoreAddr = activeProject.xdf.checksums[0]?.storeAddress;
+    const storeAddrChanged =
+      storeAddressOverride !== undefined &&
+      currentStoreAddr !== undefined &&
+      storeAddressOverride !== currentStoreAddr;
+    if (patchedCount > 0 || algo !== activeProject.checksumAlgorithm || storeAddrChanged) {
+      const updatedXdf =
+        storeAddrChanged && activeProject.xdf.checksums.length > 0
+          ? {
+              ...activeProject.xdf,
+              checksums: activeProject.xdf.checksums.map((r, idx) =>
+                idx === 0
+                  ? { ...r, algorithm: algo, storeAddress: storeAddressOverride }
+                  : r
+              ),
+            }
+          : activeProject.xdf;
       const updated: EcuProject = {
         ...activeProject,
         checksumAlgorithm: algo,
+        xdf: updatedXdf,
         workingBytes: updatedBytes,
         updatedAt: Date.now(),
       };
@@ -780,6 +854,9 @@ export default function App() {
     mode: 'auto' | 'webserial-direct' | 'webusb-ftdi' | 'webserial-bridge' = 'auto'
   ) => {
     if (!klineRef.current) return;
+    if (isCompactViewport && !isFullscreen && !userExitedFullscreenRef.current) {
+      void requestAppFullscreen();
+    }
     setConnectionAlert(null);
     setSessionTelemetryLog([]);
     const res = await klineRef.current.connectKline(
@@ -837,17 +914,24 @@ export default function App() {
   };
 
   const handleReadEcuBin = async (
-    onProgress: (pct: number, addrHex: string) => void
+    onProgress: (pct: number, addrHex: string) => void,
+    startOffset?: number
   ) => {
     if (!klineRef.current) return;
     const size = activeProject?.flashSizeBytes || 65536;
-    const dump = await klineRef.current.readEcuFlash(size, onProgress);
+    const fallbackStart = detectHondaChecksumLayout(
+      activeProject?.workingBytes || new Uint8Array(size),
+      activeProject?.checksumAlgorithm
+    ).flashStartOffset;
+    const effectiveStartOffset = startOffset ?? fallbackStart;
+    const dump = await klineRef.current.readEcuFlash(size, onProgress, effectiveStartOffset);
     if (!dump) return;
 
     const baseSpec =
       HONDA_MODEL_PRESETS.find((s) => s.ecmPartNumber === activeProject?.ecmPartNumber) ||
       HONDA_MODEL_PRESETS[0];
     const template = createProjectFromPreset(baseSpec);
+    const detectedRead = detectHondaChecksumLayout(dump);
     const readProj: EcuProject = {
       ...template,
       id: `ecu-read-${Date.now()}`,
@@ -857,6 +941,8 @@ export default function App() {
         .toISOString()
         .slice(11, 19)
         .replace(/:/g, '')}.bin`,
+      flashSizeBytes: dump.length,
+      checksumAlgorithm: detectedRead.region.algorithm,
       isBuiltInPreset: false,
       originalBytes: new Uint8Array(dump),
       workingBytes: new Uint8Array(dump),
@@ -866,10 +952,20 @@ export default function App() {
   };
 
   const handleWriteEcuBin = async (
-    onProgress: (pct: number, stage: string) => void
+    onProgress: (pct: number, stage: string) => void,
+    startOffset?: number
   ): Promise<boolean> => {
     if (!klineRef.current || !activeProject) return false;
-    return klineRef.current.writeEcuFlash(activeProject.workingBytes, onProgress);
+    const fallbackStart = detectHondaChecksumLayout(
+      activeProject.workingBytes,
+      activeProject.checksumAlgorithm
+    ).flashStartOffset;
+    const effectiveStartOffset = startOffset ?? fallbackStart;
+    return klineRef.current.writeEcuFlash(
+      activeProject.workingBytes,
+      onProgress,
+      effectiveStartOffset
+    );
   };
 
   const stageClass =

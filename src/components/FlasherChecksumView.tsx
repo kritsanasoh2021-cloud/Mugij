@@ -10,6 +10,7 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  detectHondaChecksumLayout,
   formatAddress,
   formatHexValue,
   verifyAllChecksums,
@@ -33,12 +34,17 @@ interface FlasherChecksumViewProps {
   telemetry: LiveTelemetryFrame | null;
   ecuIdHex: string | null;
   logs: SerialPacketLog[];
-  onFixChecksums: (algorithmOverride?: ChecksumAlgorithm) => number;
+  onFixChecksums: (
+    algorithmOverride?: ChecksumAlgorithm,
+    storeAddressOverride?: number
+  ) => number;
   onReadEcuBin: (
-    onProgress: (pct: number, addrHex: string) => void
+    onProgress: (pct: number, addrHex: string) => void,
+    startOffset?: number
   ) => Promise<void>;
   onWriteEcuBin: (
-    onProgress: (pct: number, stage: string) => void
+    onProgress: (pct: number, stage: string) => void,
+    startOffset?: number
   ) => Promise<boolean>;
   onAttachBinToActive: (binFileName: string, bytes: Uint8Array) => void;
   onExportBin: () => void;
@@ -54,33 +60,37 @@ type FlashMode = 'write-flash' | 'write-eeprom' | 'read-flash' | 'read-eeprom';
 type InterfaceFamily = 'ftdi' | 'j2534';
 
 const ALGO_OPTIONS: { id: ChecksumAlgorithm; label: string }[] = [
-  { id: 'keihin-16bit-sum', label: 'Keihin 16-bit Sum (Forza / PCX / Wave / Click)' },
-  { id: 'keihin-8bit-twos', label: 'Keihin 8-bit Two’s Complement (Click 125i / K59)' },
+  { id: 'keihin-8bit-twos', label: 'Keihin 8-bit Two’s Complement (64KB/48KB M16C · CS 0x0 · HondaECU)' },
+  { id: 'keihin-16bit-sum', label: 'Keihin 16-bit Sum (32KB K58 / Custom)' },
   { id: 'honda-sh705x-32bit', label: 'Honda SH705x 32-bit Block Sum (CRF / CBR500)' },
   { id: 'honda-sh725xx-crc16', label: 'Honda SH725xx CRC-16 (CBR250RR / CB650R)' },
 ];
 
-function computeAutoOffsets(
-  fileSizeBytes: number,
-  is32Bit: boolean,
-  xdfChecksumStoreAddr?: number
-): { startHex: string; checksumHex: string } {
-  const safeSize = fileSizeBytes > 0 ? fileSizeBytes : 65536;
-  const padWidth = safeSize > 0xfffff ? 6 : 5;
-  const startHex = '0'.padStart(padWidth, '0');
+function formatOffsetInput(addr: number): string {
+  return addr === 0 ? '0' : addr.toString(16).toUpperCase();
+}
 
-  let csAddr: number;
-  if (
+function computeAutoOffsets(
+  bytes: Uint8Array | null,
+  fallbackSizeBytes: number,
+  algoOverride?: ChecksumAlgorithm,
+  xdfChecksumStoreAddr?: number
+): { startHex: string; checksumHex: string; detectedAlgo: ChecksumAlgorithm; layoutLabel: string } {
+  const safeSize = fallbackSizeBytes > 0 ? fallbackSizeBytes : 65536;
+  const sample = bytes ?? new Uint8Array(safeSize);
+  const detected = detectHondaChecksumLayout(sample, algoOverride);
+  const csAddr =
     xdfChecksumStoreAddr !== undefined &&
     xdfChecksumStoreAddr >= 0 &&
-    xdfChecksumStoreAddr < safeSize
-  ) {
-    csAddr = xdfChecksumStoreAddr;
-  } else {
-    csAddr = Math.max(0, safeSize - (is32Bit ? 4 : 2));
-  }
-  const checksumHex = csAddr.toString(16).toUpperCase().padStart(padWidth, '0');
-  return { startHex, checksumHex };
+    xdfChecksumStoreAddr < sample.length
+      ? xdfChecksumStoreAddr
+      : detected.region.storeAddress;
+  return {
+    startHex: formatOffsetInput(detected.flashStartOffset),
+    checksumHex: formatOffsetInput(csAddr),
+    detectedAlgo: detected.region.algorithm,
+    layoutLabel: detected.label,
+  };
 }
 
 export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
@@ -110,7 +120,7 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
   const [flashMode, setFlashMode] = useState<FlashMode>('write-flash');
 
   const [selectedAlgo, setSelectedAlgo] = useState<ChecksumAlgorithm>(
-    project?.checksumAlgorithm || 'keihin-16bit-sum'
+    project?.checksumAlgorithm || 'keihin-8bit-twos'
   );
   const [is32BitChecksum, setIs32BitChecksum] = useState<boolean>(
     project?.checksumAlgorithm === 'honda-sh705x-32bit'
@@ -127,8 +137,9 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
   const initialOffsets = useMemo(
     () =>
       computeAutoOffsets(
+        project?.workingBytes ?? null,
         project?.workingBytes.length || 65536,
-        project?.checksumAlgorithm === 'honda-sh705x-32bit',
+        project?.checksumAlgorithm,
         project?.xdf.checksums[0]?.storeAddress
       ),
     [project]
@@ -147,41 +158,53 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
   // Sync filename, algo, and auto offsets whenever active project changes
   useEffect(() => {
     if (!project) return;
-    const is32 = project.checksumAlgorithm === 'honda-sh705x-32bit';
-    setSelectedAlgo(project.checksumAlgorithm);
+    const auto = computeAutoOffsets(
+      project.workingBytes,
+      project.workingBytes.length,
+      project.checksumAlgorithm,
+      project.xdf.checksums[0]?.storeAddress
+    );
+    const is32 = auto.detectedAlgo === 'honda-sh705x-32bit';
+    setSelectedAlgo(auto.detectedAlgo);
     setIs32BitChecksum(is32);
     setSelectedFileLabel(project.binFileName);
     setSelectedFileBytesLen(project.workingBytes.length);
-    const auto = computeAutoOffsets(
-      project.workingBytes.length,
-      is32,
-      project.xdf.checksums[0]?.storeAddress
-    );
     setStartOffsetHex(auto.startHex);
     setChecksumOffsetHex(auto.checksumHex);
   }, [project?.id, project?.binFileName, project?.workingBytes.length, project?.checksumAlgorithm]);
 
+  const parsedStartOffset = useMemo(() => {
+    const parsed = parseInt(startOffsetHex || '0', 16);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  }, [startOffsetHex]);
+
+  const parsedChecksumOffset = useMemo(() => {
+    const parsed = parseInt(checksumOffsetHex || '0', 16);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  }, [checksumOffsetHex]);
+
   const checksumBlocks = useMemo(() => {
     if (!project) return [];
-    const regions = project.xdf.checksums.map((r) => ({
-      ...r,
-      algorithm: selectedAlgo,
-    }));
-    return verifyAllChecksums(project.workingBytes, regions, selectedAlgo);
-  }, [project, selectedAlgo]);
+    return verifyAllChecksums(
+      project.workingBytes,
+      project.xdf.checksums,
+      selectedAlgo,
+      parsedChecksumOffset
+    );
+  }, [project, selectedAlgo, parsedChecksumOffset]);
 
   const allChecksumsValid =
     checksumBlocks.length > 0 && checksumBlocks.every((b) => b.isValid);
 
   const handleToggle32Bit = (checked: boolean) => {
     setIs32BitChecksum(checked);
-    const nextAlgo: ChecksumAlgorithm = checked ? 'honda-sh705x-32bit' : 'keihin-16bit-sum';
-    setSelectedAlgo(nextAlgo);
+    const fallbackAlgo: ChecksumAlgorithm = checked ? 'honda-sh705x-32bit' : 'keihin-8bit-twos';
     const auto = computeAutoOffsets(
+      project?.workingBytes ?? null,
       selectedFileBytesLen,
-      checked,
-      project?.xdf.checksums[0]?.storeAddress
+      fallbackAlgo
     );
+    setSelectedAlgo(auto.detectedAlgo);
     setChecksumOffsetHex(auto.checksumHex);
   };
 
@@ -192,19 +215,16 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
       setStatusMessage('ไฟล์ที่เลือกมีขนาดเล็กเกินไป กรุณาเลือกไฟล์ .BIN ของกล่อง ECU');
       return;
     }
-    const is32 = buf.length >= 262144 ? true : is32BitChecksum;
-    if (buf.length >= 262144 && !is32BitChecksum) {
-      setIs32BitChecksum(true);
-      setSelectedAlgo('honda-sh705x-32bit');
-    }
-    const auto = computeAutoOffsets(buf.length, is32, project?.xdf.checksums[0]?.storeAddress);
+    const auto = computeAutoOffsets(buf, buf.length);
+    setSelectedAlgo(auto.detectedAlgo);
+    setIs32BitChecksum(auto.detectedAlgo === 'honda-sh705x-32bit');
     setSelectedFileLabel(file.name);
     setSelectedFileBytesLen(buf.length);
     setStartOffsetHex(auto.startHex);
     setChecksumOffsetHex(auto.checksumHex);
     onAttachBinToActive(file.name, buf);
     setStatusMessage(
-      `เลือกไฟล์ ${file.name} (${(buf.length / 1024).toFixed(0)} KB) และตั้ง Start 0x${auto.startHex} / Checksum 0x${auto.checksumHex} อัตโนมัติแล้ว`
+      `เลือกไฟล์ ${file.name} (${(buf.length / 1024).toFixed(0)} KB) — ${auto.layoutLabel} · Start 0x${auto.startHex} · CS 0x${auto.checksumHex}`
     );
   };
 
@@ -261,7 +281,7 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
         setProgressNote(
           `${isEeprom ? 'กำลังอ่าน EEPROM' : 'กำลังดูดไฟล์ Flash'} @ ${addr} (${pct}%)`
         );
-      });
+      }, parsedStartOffset);
       setFlashBusy('idle');
       setProgressPct(100);
       setProgressNote(
@@ -280,7 +300,7 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
 
     if (!allChecksumsValid) {
       if (fixChecksumEnabled) {
-        onFixChecksums(selectedAlgo);
+        onFixChecksums(selectedAlgo, parsedChecksumOffset);
       } else {
         setStatusMessage('Checksum ยังไม่ถูกต้อง กรุณาติ๊ก Fix Checksum หรือแก้ Checksum ก่อนอัดไฟล์');
         return;
@@ -295,7 +315,7 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
     const ok = await onWriteEcuBin((pct, stage) => {
       setProgressPct(pct);
       setProgressNote(`${stage} (${pct}%)`);
-    });
+    }, parsedStartOffset);
     setFlashBusy('idle');
     if (ok) {
       setProgressPct(100);
@@ -685,6 +705,12 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
                 const next = e.target.value as ChecksumAlgorithm;
                 setSelectedAlgo(next);
                 setIs32BitChecksum(next === 'honda-sh705x-32bit');
+                const auto = computeAutoOffsets(
+                  project?.workingBytes ?? null,
+                  selectedFileBytesLen,
+                  next
+                );
+                setChecksumOffsetHex(auto.checksumHex);
               }}
               className="flex-1 h-8 px-2 bg-[#090B10] border border-[#2A3347] rounded text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
             >
@@ -698,10 +724,10 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                const patched = onFixChecksums(selectedAlgo);
+                const patched = onFixChecksums(selectedAlgo, parsedChecksumOffset);
                 setStatusMessage(
                   patched > 0
-                    ? `คำนวณและอัปเดต Checksum ใหม่จำนวน ${patched} บล็อกเรียบร้อยแล้ว`
+                    ? `คำนวณและอัปเดต Checksum ใหม่จำนวน ${patched} บล็อก (Store @ 0x${checksumOffsetHex}) เรียบร้อยแล้ว`
                     : 'Checksum ทุกบล็อกถูกต้องตรงตามมาตรฐานอยู่แล้ว'
                 );
               }}
@@ -728,7 +754,7 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
                 <thead>
                   <tr className="bg-[#131824] text-slate-400 border-b border-[#202737]">
                     <th className="text-left px-2.5 py-1.5">บล็อกข้อมูล</th>
-                    <th className="text-left px-2 py-1.5">ช่วง Address</th>
+                    <th className="text-left px-2 py-1.5">ช่วง Address / Store</th>
                     <th className="text-right px-2 py-1.5">ค่าในไฟล์</th>
                     <th className="text-right px-2 py-1.5">ค่าที่คำนวณได้</th>
                     <th className="text-right px-2.5 py-1.5">สถานะ</th>
@@ -747,6 +773,9 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
                         <td className="px-2.5 py-1.5 text-slate-200">{b.title}</td>
                         <td className="px-2 py-1.5 text-slate-400">
                           {formatAddress(b.startAddress)}–{formatAddress(b.endAddress)}
+                          <span className="ml-1.5 text-amber-300/90">
+                            (@ {formatAddress(b.storeAddress)})
+                          </span>
                         </td>
                         <td className="px-2 py-1.5 text-right text-slate-300">
                           {formatHexValue(b.storedValue, bits)}

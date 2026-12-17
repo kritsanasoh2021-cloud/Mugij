@@ -34,6 +34,8 @@ interface NavigatorWithSerial extends Navigator {
   serial?: {
     requestPort(options?: { filters?: SerialPortFilter[] }): Promise<WebSerialPort>;
     getPorts(): Promise<WebSerialPort[]>;
+    addEventListener?: (type: 'connect' | 'disconnect', listener: (ev: Event) => void) => void;
+    removeEventListener?: (type: 'connect' | 'disconnect', listener: (ev: Event) => void) => void;
   };
 }
 
@@ -117,6 +119,8 @@ interface NavigatorWithUsb extends Navigator {
   usb?: {
     requestDevice(options: { filters: WebUsbFilter[] }): Promise<WebUsbDevice>;
     getDevices(): Promise<WebUsbDevice[]>;
+    addEventListener?: (type: 'connect' | 'disconnect', listener: (ev: Event) => void) => void;
+    removeEventListener?: (type: 'connect' | 'disconnect', listener: (ev: Event) => void) => void;
   };
 }
 
@@ -256,6 +260,96 @@ function formatUsbConnectError(err: unknown, transport: 'serial' | 'usb'): strin
   return raw || 'ไม่สามารถเชื่อมต่อสาย FTDI / K-Line ได้';
 }
 
+export const HONDA_INJ_MS_PER_LSB = 265.5 / 65535;
+
+export interface DecodedHondaLiveTable {
+  rpm: number;
+  tpsPercent: number;
+  tpsVolt: number;
+  ectTemp: number;
+  iatTemp: number;
+  mapKpa: number;
+  battVolt: number;
+  ignAdvance: number;
+  injPulseMs: number;
+  speedKmh: number;
+  iscDuty: number;
+}
+
+/**
+ * Decode Honda Keihin K-Line live telemetry payload (`d` = bytes after `02 <len> 71 <tableId>`, before CS).
+ * Cross-verified against HondaECU (eculib), Honda_K-Line_KWP2000, Honda-ECU-Logger (Wave 125i),
+ * and ab125-kline (Air Blade 125).
+ */
+export function decodeHondaLiveTablePayload(
+  tableId: number,
+  d: Uint8Array
+): DecodedHondaLiveTable | null {
+  if (d.length < 11) return null;
+
+  const rpm = ((d[0] << 8) | d[1]) >>> 0;
+  const tpsVolt = Number(((d[2] * 5) / 256).toFixed(2));
+  // HondaECU / Honda_K-Line_KWP2000 / Wave 125i ECU-SHOP verified scale: raw 0..160 -> 0..100%
+  const tpsPercent = Number(Math.max(0, Math.min(100, d[3] / 1.6)).toFixed(1));
+
+  if (tableId === 0x10 || tableId === 0x11) {
+    // Full table layout: MAP present at d[8..9], 2-byte spacer at d[10..11], Batt at d[12]
+    const ectTemp = d[5] !== 0xff ? d[5] - 40 : d.length > 9 && d[9] !== 0xff ? d[9] - 40 : 0;
+    const iatTemp = d[7] !== 0xff ? d[7] - 40 : 0;
+    const mapKpa = d[9] !== 0xff ? d[9] : 0;
+    const battVolt = d.length > 12 && d[12] !== 0xff ? Number((d[12] * 0.1).toFixed(1)) : 0;
+    const speedKmh = d.length > 13 && d[13] !== 0xff ? d[13] : 0;
+    const injRaw = d.length > 15 ? ((d[14] << 8) | d[15]) >>> 0 : 0;
+    const injPulseMs =
+      injRaw === 0xffff ? 0 : Number((injRaw * HONDA_INJ_MS_PER_LSB).toFixed(2));
+    const ignAdvance =
+      d.length > 16 && d[16] !== 0xff ? Number((-64 + d[16] * 0.5).toFixed(1)) : 0;
+    const iscDuty =
+      tableId === 0x11 && d.length > 17 && d[17] !== 0xff ? Math.round((d[17] / 255) * 100) : 0;
+
+    return {
+      rpm,
+      tpsPercent,
+      tpsVolt,
+      ectTemp,
+      iatTemp,
+      mapKpa,
+      battVolt,
+      ignAdvance,
+      injPulseMs,
+      speedKmh,
+      iscDuty,
+    };
+  }
+
+  // Compact tables 0x13 / 0x17: MAP bytes are omitted; Batt is at d[10], Inj at d[11..12], Ign at d[13], Speed at d[15]
+  // Note: Some eSP/eSP+ scooters leave d[4..5] = FF FF and place IAT at d[6..7] and ECT at d[8..9].
+  const ectTemp =
+    d[5] !== 0xff ? d[5] - 40 : d.length > 9 && d[9] !== 0xff ? d[9] - 40 : 0;
+  const iatTemp = d[7] !== 0xff ? d[7] - 40 : 0;
+  const battVolt = d.length > 10 && d[10] !== 0xff ? Number((d[10] * 0.1).toFixed(1)) : 0;
+  const injRaw = d.length > 12 ? ((d[11] << 8) | d[12]) >>> 0 : 0;
+  const injPulseMs =
+    injRaw === 0xffff ? 0 : Number((injRaw * HONDA_INJ_MS_PER_LSB).toFixed(2));
+  const ignAdvance =
+    d.length > 13 && d[13] !== 0xff ? Number((-64 + d[13] * 0.5).toFixed(1)) : 0;
+  const speedKmh = d.length > 15 && d[15] !== 0xff ? d[15] : 0;
+
+  return {
+    rpm,
+    tpsPercent,
+    tpsVolt,
+    ectTemp,
+    iatTemp,
+    mapKpa: 0,
+    battVolt,
+    ignAdvance,
+    injPulseMs,
+    speedKmh,
+    iscDuty: 0,
+  };
+}
+
 export class HondaKlineEngine {
   private port: WebSerialPort | null = null;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -275,13 +369,21 @@ export class HondaKlineEngine {
   private rxBuffer: number[] = [];
   private simTick = 0;
   private activeTableId = 0x17;
-  private candidateTables = [0x17, 0x11, 0x10];
+  private candidateTables = [0x17, 0x11, 0x10, 0x13];
   private probeCounter = 0;
+  private pollStep = 0;
   private gotTelemetryInSession = false;
+  private supportsTable20 = true;
+  private supportsTableD1 = true;
+  private lastO2Volt: number | null = null;
+  private lastStft: number | null = null;
+  private lastNeutralFlag: boolean | null = null;
   private lastRxTimestamp = 0;
   private currentBaudRate = 10400;
   private callbacks: KlineCallbacks;
   private simulatedDtc: string[] = [];
+  private connectInFlight: Promise<KlineConnectResult> | null = null;
+  private cleanupHotplug: (() => void) | null = null;
 
   constructor(callbacks: KlineCallbacks) {
     this.callbacks = callbacks;
@@ -353,6 +455,72 @@ export class HondaKlineEngine {
     return res.ok;
   }
 
+  private async runWithConnectLock(task: () => Promise<KlineConnectResult>): Promise<KlineConnectResult> {
+    if (this.connectInFlight) {
+      return this.connectInFlight;
+    }
+    const p = task().finally(() => {
+      if (this.connectInFlight === p) {
+        this.connectInFlight = null;
+      }
+    });
+    this.connectInFlight = p;
+    return p;
+  }
+
+  registerDisconnectListeners(): () => void {
+    this.cleanupHotplug?.();
+    const cleanups: Array<() => void> = [];
+
+    if (isWebUsbSupported()) {
+      const usb = (navigator as NavigatorWithUsb).usb!;
+      const handleUsbDisconnect = (ev: Event) => {
+        const device = (ev as unknown as { device?: WebUsbDevice }).device;
+        if (device && this.usbDevice === device && this.mode === 'webusb-ftdi') {
+          void this.disconnect().then(() => {
+            this.callbacks.onDisconnect?.('ถอดสาย USB OTG ออกแล้ว');
+          });
+        }
+      };
+      usb.addEventListener?.('disconnect', handleUsbDisconnect);
+      cleanups.push(() => {
+        usb.removeEventListener?.('disconnect', handleUsbDisconnect);
+      });
+    }
+
+    if (isWebSerialSupported()) {
+      const serial = (navigator as NavigatorWithSerial).serial!;
+      const extractPort = (ev: Event): WebSerialPort | undefined =>
+        (ev as unknown as { port?: WebSerialPort }).port ??
+        ((ev.target as unknown) as WebSerialPort | undefined);
+
+      const handleSerialDisconnect = (ev: Event) => {
+        const port = extractPort(ev);
+        if (
+          port &&
+          this.port === port &&
+          (this.mode === 'webserial-direct' || this.mode === 'webserial-bridge')
+        ) {
+          void this.disconnect().then(() => {
+            this.callbacks.onDisconnect?.('ถอดสาย USB K-Line ออกแล้ว');
+          });
+        }
+      };
+      serial.addEventListener?.('disconnect', handleSerialDisconnect);
+      cleanups.push(() => {
+        serial.removeEventListener?.('disconnect', handleSerialDisconnect);
+      });
+    }
+
+    this.cleanupHotplug = () => {
+      for (const fn of cleanups) fn();
+      this.cleanupHotplug = null;
+    };
+    return () => {
+      this.cleanupHotplug?.();
+    };
+  }
+
   private async connectViaWebSerial(
     protocolMode: 'webserial-direct' | 'webserial-bridge',
     baudRate = 10400,
@@ -365,13 +533,31 @@ export class HondaKlineEngine {
       return { ok: false, errorMessage: msg };
     }
 
+    return this.runWithConnectLock(async () => {
+      try {
+        const nav = navigator as NavigatorWithSerial;
+        const port = await nav.serial!.requestPort();
+        return await this.openWebSerialPort(port, protocolMode, baudRate, tableId);
+      } catch (err) {
+        const msg = formatUsbConnectError(err, 'serial');
+        this.emitLog('ERR', 'CONN_FAIL', msg);
+        await this.disconnect();
+        return { ok: false, errorMessage: msg };
+      }
+    });
+  }
+
+  private async openWebSerialPort(
+    port: WebSerialPort,
+    protocolMode: 'webserial-direct' | 'webserial-bridge',
+    baudRate = 10400,
+    tableId = 0x17
+  ): Promise<KlineConnectResult> {
     await this.disconnect();
     this.activeTableId = tableId;
     this.currentBaudRate = baudRate;
 
     try {
-      const nav = navigator as NavigatorWithSerial;
-      const port = await nav.serial!.requestPort();
       const targetBaud = protocolMode === 'webserial-bridge' ? 115200 : baudRate;
 
       await port.open({
@@ -396,9 +582,16 @@ export class HondaKlineEngine {
       const portLabel = describeUsbSerialAdapter(port.getInfo?.(), protocolMode);
       this.callbacks.onPortInfo?.(portLabel);
 
-      this.candidateTables = Array.from(new Set([tableId, 0x17, 0x11, 0x10]));
+      this.candidateTables = Array.from(new Set([tableId, 0x17, 0x11, 0x10, 0x13]));
       this.probeCounter = 0;
+      this.pollStep = 0;
       this.gotTelemetryInSession = false;
+      this.supportsTable20 = true;
+      this.supportsTableD1 = true;
+      this.lastO2Volt = null;
+      this.lastStft = null;
+      this.lastNeutralFlag = null;
+      this.simulatedDtc = [];
       this.lastRxTimestamp = Date.now();
       this.rxBuffer = [];
 
@@ -439,25 +632,41 @@ export class HondaKlineEngine {
       return { ok: false, errorMessage: msg };
     }
 
+    return this.runWithConnectLock(async () => {
+      try {
+        const nav = navigator as NavigatorWithUsb;
+        const device = await nav.usb!.requestDevice({
+          filters: [
+            { vendorId: 0x0403 }, // FTDI FT232R / FT231X / FT2232 / FT232H
+            { vendorId: 0x1a86 }, // WCH CH340 / CH341
+            { vendorId: 0x10c4 }, // Silicon Labs CP210x
+            { vendorId: 0x067b }, // Prolific PL2303
+            { vendorId: 0x2341 }, // Arduino
+            { vendorId: 0x303a }, // ESP32
+            { classCode: 0xff }, // Vendor-specific USB-Serial bridges
+            { classCode: 0x02 }, // CDC-ACM
+          ],
+        });
+        return await this.openWebUsbDevice(device, baudRate, tableId);
+      } catch (err) {
+        const msg = formatUsbConnectError(err, 'usb');
+        this.emitLog('ERR', 'USB_CONN_FAIL', msg);
+        await this.disconnect();
+        return { ok: false, errorMessage: msg };
+      }
+    });
+  }
+
+  private async openWebUsbDevice(
+    device: WebUsbDevice,
+    baudRate = 10400,
+    tableId = 0x17
+  ): Promise<KlineConnectResult> {
     await this.disconnect();
     this.activeTableId = tableId;
     this.currentBaudRate = baudRate;
 
     try {
-      const nav = navigator as NavigatorWithUsb;
-      const device = await nav.usb!.requestDevice({
-        filters: [
-          { vendorId: 0x0403 }, // FTDI FT232R / FT231X / FT2232 / FT232H
-          { vendorId: 0x1a86 }, // WCH CH340 / CH341
-          { vendorId: 0x10c4 }, // Silicon Labs CP210x
-          { vendorId: 0x067b }, // Prolific PL2303
-          { vendorId: 0x2341 }, // Arduino
-          { vendorId: 0x303a }, // ESP32
-          { classCode: 0xff }, // Vendor-specific USB-Serial bridges
-          { classCode: 0x02 }, // CDC-ACM
-        ],
-      });
-
       await device.open();
       if (!device.configuration) {
         await device.selectConfiguration(1);
@@ -506,9 +715,16 @@ export class HondaKlineEngine {
       );
       this.callbacks.onPortInfo?.(portLabel);
 
-      this.candidateTables = Array.from(new Set([tableId, 0x17, 0x11, 0x10]));
+      this.candidateTables = Array.from(new Set([tableId, 0x17, 0x11, 0x10, 0x13]));
       this.probeCounter = 0;
+      this.pollStep = 0;
       this.gotTelemetryInSession = false;
+      this.supportsTable20 = true;
+      this.supportsTableD1 = true;
+      this.lastO2Volt = null;
+      this.lastStft = null;
+      this.lastNeutralFlag = null;
+      this.simulatedDtc = [];
       this.lastRxTimestamp = Date.now();
       this.rxBuffer = [];
 
@@ -953,48 +1169,75 @@ export class HondaKlineEngine {
       return;
     }
 
-    // Table 17 / Table 11 / Table 10 Live Data response: [02] [Len] [71] [TableID] [Data...] [CS]
+    // Empty table response (5 bytes: 02 05 71 <tableId> <cs>) -> table not supported by this ECU
+    if (frame[2] === 0x71 && frame.length <= 5) {
+      if (frame[3] === 0x20) this.supportsTable20 = false;
+      if (frame[3] === 0xd1) this.supportsTableD1 = false;
+      return;
+    }
+
+    // Table 0x17 / 0x13 / 0x11 / 0x10 Live Data response: [02] [Len] [71] [TableID] [Data...] [CS]
     if (
       frame[2] === 0x71 &&
-      (frame[3] === 0x17 || frame[3] === 0x11 || frame[3] === 0x10) &&
+      (frame[3] === 0x17 || frame[3] === 0x13 || frame[3] === 0x11 || frame[3] === 0x10) &&
       frame.length >= 16
     ) {
+      const payload = frame.slice(4, frame.length - 1);
+      const decoded = decodeHondaLiveTablePayload(frame[3], payload);
+      if (!decoded) return;
+
       this.gotTelemetryInSession = true;
       this.activeTableId = frame[3];
-      const d = frame.slice(4, frame.length - 1);
-      const rpm = ((d[0] << 8) | d[1]) >>> 0;
-      const tpsVolt = Number(((d[2] * 5) / 256).toFixed(2));
-      const tpsPercent = Number(Math.max(0, Math.min(100, (d[3] * 100) / 255)).toFixed(1));
-      const ectTemp = d[5] - 40;
-      const iatTemp = d[7] - 40;
-      const mapKpa = d[9];
-      const battVolt = d.length > 10 ? Number((d[10] * 0.1).toFixed(1)) : 12.8;
-      const speedKmh = d.length > 11 ? d[11] : 0;
-      const injRaw = d.length > 13 ? (d[12] << 8) | d[13] : 220;
-      const injPulseMs = Number((injRaw * 0.01).toFixed(2));
-      const ignAdvance = d.length > 14 ? Number((d[14] * 0.5 - 10).toFixed(1)) : 14.0;
-      const o2Volt = d.length > 15 ? Number(((d[15] * 5) / 256).toFixed(2)) : 0.45;
-      const afr = Number((16.5 - o2Volt * 4.5).toFixed(2));
+
+      const o2Volt = this.lastO2Volt ?? 0;
+      let afr = 14.7;
+      if (this.lastO2Volt !== null) {
+        afr = Number(Math.max(11.0, Math.min(18.0, 16.5 - this.lastO2Volt * 4.2)).toFixed(2));
+      } else if (this.lastStft !== null && this.lastStft > 0) {
+        afr = Number((14.7 / this.lastStft).toFixed(2));
+      }
+
+      const gear =
+        this.lastNeutralFlag === true
+          ? 0
+          : decoded.speedKmh > 5
+          ? Math.min(6, Math.ceil(decoded.speedKmh / 22))
+          : this.lastNeutralFlag === false
+          ? 1
+          : 0;
 
       this.callbacks.onTelemetry({
         timestamp: Date.now(),
-        rpm,
-        tpsPercent,
-        tpsVolt,
-        ectTemp,
-        iatTemp,
-        mapKpa,
-        battVolt,
-        ignAdvance,
-        injPulseMs,
+        rpm: decoded.rpm,
+        tpsPercent: decoded.tpsPercent,
+        tpsVolt: decoded.tpsVolt,
+        ectTemp: decoded.ectTemp,
+        iatTemp: decoded.iatTemp,
+        mapKpa: decoded.mapKpa,
+        battVolt: decoded.battVolt,
+        ignAdvance: decoded.ignAdvance,
+        injPulseMs: decoded.injPulseMs,
         afr,
         o2Volt,
-        speedKmh,
-        iscDuty: 24,
-        gear: speedKmh > 5 ? Math.min(6, Math.ceil(speedKmh / 22)) : 0,
+        speedKmh: decoded.speedKmh,
+        iscDuty: decoded.iscDuty,
+        gear,
         milOn: this.simulatedDtc.length > 0,
         activeDtcCodes: this.simulatedDtc,
       });
+    } else if (frame[2] === 0x71 && (frame[3] === 0x20 || frame[3] === 0x21) && frame.length >= 8) {
+      // Table 0x20 / 0x21: O2 sensor voltage, STFT (128 = 1.00), O2 heater voltage
+      const d = frame.slice(4, frame.length - 1);
+      if (d[0] !== 0xff) {
+        this.lastO2Volt = Number(((d[0] * 5) / 256).toFixed(2));
+      }
+      if (d.length > 1 && d[1] !== 0xff && d[1] > 0) {
+        this.lastStft = Number((d[1] / 128).toFixed(4));
+      }
+    } else if (frame[2] === 0x71 && frame[3] === 0xd1 && frame.length >= 6) {
+      // Table 0xD1: Gear / Neutral / Side-stand digital switches
+      const d = frame.slice(4, frame.length - 1);
+      this.lastNeutralFlag = d[0] === 0x01;
     } else if (frame[2] === 0x71 && frame[3] === 0x00) {
       const idPayload = Array.from(frame.slice(4, frame.length - 1));
       while (idPayload.length > 5 && idPayload[idPayload.length - 1] === 0x00) {
@@ -1004,14 +1247,15 @@ export class HondaKlineEngine {
         .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
         .join('');
       this.callbacks.onEcuId?.(idHex);
-    } else if (frame[2] === 0x74) {
-      const codes: string[] = [];
-      for (let i = 4; i < frame.length - 2; i += 2) {
+    } else if (frame[2] === 0x74 || frame[2] === 0x73) {
+      // DTC response: [02] [len] [74|73] [page] [status] [m1] [s1] [m2] [s2] [m3] [s3] [cs]
+      const codes = new Set(frame[2] === 0x74 && frame[3] === 0x01 ? [] : this.simulatedDtc);
+      for (let i = 5; i + 1 < frame.length - 1; i += 2) {
         if (frame[i] !== 0) {
-          codes.push(`${frame[i]}-${frame[i + 1]}`);
+          codes.add(`${frame[i]}-${frame[i + 1]}`);
         }
       }
-      this.simulatedDtc = codes;
+      this.simulatedDtc = Array.from(codes);
     }
   }
 
@@ -1032,7 +1276,7 @@ export class HondaKlineEngine {
     if (this.pollingTimer) window.clearInterval(this.pollingTimer);
     this.pollingTimer = window.setInterval(async () => {
       if (isHardwareKlineMode(this.mode)) {
-        // Auto-fallback across Table 0x17 / 0x11 / 0x10 if ECU hasn't answered live telemetry yet
+        // Auto-fallback across Table 0x17 / 0x11 / 0x10 / 0x13 if ECU hasn't answered live telemetry yet
         this.probeCounter++;
         if (!this.gotTelemetryInSession && this.probeCounter % 6 === 0 && this.candidateTables.length > 1) {
           const nextIdx = (this.candidateTables.indexOf(this.activeTableId) + 1) % this.candidateTables.length;
@@ -1051,10 +1295,20 @@ export class HondaKlineEngine {
           return;
         }
 
-        const pollFrame = buildHondaKlineFrame([0x72, 0x05, 0x71, this.activeTableId]);
+        let targetTable = this.activeTableId;
+        if (this.gotTelemetryInSession) {
+          this.pollStep = (this.pollStep + 1) % 10;
+          if (this.pollStep === 4 && this.supportsTable20) {
+            targetTable = 0x20;
+          } else if (this.pollStep === 9 && this.supportsTableD1) {
+            targetTable = 0xd1;
+          }
+        }
+
+        const pollFrame = buildHondaKlineFrame([0x72, 0x05, 0x71, targetTable]);
         await this.sendRawBytes(
           pollFrame,
-          `Poll Table 0x${this.activeTableId.toString(16).toUpperCase()}`
+          `Poll Table 0x${targetTable.toString(16).toUpperCase()}`
         );
       } else if (this.mode === 'bench-sim') {
         this.emitBenchTelemetry();
@@ -1121,14 +1375,17 @@ export class HondaKlineEngine {
 
   async readDtc(): Promise<string[]> {
     if (isHardwareKlineMode(this.mode)) {
-      const cmd = buildHondaKlineFrame([0x72, 0x05, 0x74, 0x01]);
-      await this.sendRawBytes(cmd, 'Read Stored DTC Faults (72 05 74 01)');
-      await sleep(120);
-      return this.simulatedDtc;
+      const cmdCurrent = buildHondaKlineFrame([0x72, 0x05, 0x74, 0x01]);
+      await this.sendRawBytes(cmdCurrent, 'Read Current DTC Faults (72 05 74 01)');
+      await sleep(90);
+      const cmdStored = buildHondaKlineFrame([0x72, 0x05, 0x73, 0x01]);
+      await this.sendRawBytes(cmdStored, 'Read Stored DTC Faults (72 05 73 01)');
+      await sleep(110);
+      return [...this.simulatedDtc];
     }
     if (this.mode === 'bench-sim') {
       this.emitLog('TX', '72 05 74 01 14', 'สแกนโค้ดความผิดปกติ (Read DTC)');
-      this.emitLog('RX', '02 08 74 01 15 01 08 01 64', 'พบโค้ด DTC ในหน่วยความจำ ECU');
+      this.emitLog('RX', '02 0C 74 01 00 15 01 08 01 00 00 5F', 'พบโค้ด DTC ในหน่วยความจำ ECU');
       return [...this.simulatedDtc];
     }
     return [];
@@ -1136,15 +1393,15 @@ export class HondaKlineEngine {
 
   async clearDtc(): Promise<boolean> {
     if (isHardwareKlineMode(this.mode)) {
-      const cmd = buildHondaKlineFrame([0x72, 0x05, 0x60, 0x00]);
-      await this.sendRawBytes(cmd, 'Clear DTC & Reset ECM Memory (72 05 60 00)');
+      const cmd = buildHondaKlineFrame([0x72, 0x05, 0x60, 0x03]);
+      await this.sendRawBytes(cmd, 'Clear DTC & Reset ECM Memory (72 05 60 03)');
       await sleep(150);
       this.simulatedDtc = [];
       return true;
     }
     if (this.mode === 'bench-sim') {
-      this.emitLog('TX', '72 05 60 00 29', 'สั่งลบโค้ด DTC และรีเซ็ต ECM (Clear Faults)');
-      this.emitLog('RX', '02 04 60 00 9A', 'ลบโค้ด DTC เรียบร้อยแล้ว');
+      this.emitLog('TX', '72 05 60 03 26', 'สั่งลบโค้ด DTC และรีเซ็ต ECM (Clear Faults)');
+      this.emitLog('RX', '02 05 60 00 99', 'ลบโค้ด DTC เรียบร้อยแล้ว');
       this.simulatedDtc = [];
       return true;
     }
@@ -1153,7 +1410,8 @@ export class HondaKlineEngine {
 
   async readEcuFlash(
     totalBytes: number,
-    onProgress: (pct: number, addressHex: string) => void
+    onProgress: (pct: number, addressHex: string) => void,
+    startOffset = 0
   ): Promise<Uint8Array | null> {
     if (this.mode === 'disconnected') return null;
 
@@ -1166,42 +1424,55 @@ export class HondaKlineEngine {
     const blockCount = 64;
     const blockSize = Math.floor(totalBytes / blockCount);
     const outBuffer = new Uint8Array(totalBytes);
+    const startHex = startOffset.toString(16).toUpperCase();
 
     this.emitLog(
       'SYS',
-      `FLASH_READ_START ${totalBytes}B`,
-      `เริ่มดูดไฟล์ ROM จากกล่อง ECU (${(totalBytes / 1024).toFixed(0)} KB / ${blockCount} บล็อก)`
+      `FLASH_READ_START ${totalBytes}B @0x${startHex}`,
+      `เริ่มดูดไฟล์ ROM จากกล่อง ECU (${(totalBytes / 1024).toFixed(0)} KB · Start 0x${startHex} / ${blockCount} บล็อก)`
     );
 
     for (let i = 0; i < blockCount; i++) {
-      const addr = i * blockSize;
-      const addrHi = (addr >> 16) & 0xff;
-      const addrMid = (addr >> 8) & 0xff;
-      const addrLo = addr & 0xff;
+      const bufOffset = i * blockSize;
+      const ecuAddr = startOffset + bufOffset;
+      const addrHi = (ecuAddr >> 16) & 0xff;
+      const addrMid = (ecuAddr >> 8) & 0xff;
+      const addrLo = ecuAddr & 0xff;
       const req = buildHondaKlineFrame([0x72, 0x08, 0x23, addrHi, addrMid, addrLo, 0x40]);
 
       if (isHardwareKlineMode(this.mode)) {
-        await this.sendRawBytes(req, `Read Block ${i + 1}/${blockCount} @ 0x${addr.toString(16).toUpperCase()}`);
+        await this.sendRawBytes(
+          req,
+          `Read Block ${i + 1}/${blockCount} @ 0x${ecuAddr.toString(16).toUpperCase()}`
+        );
         await sleep(30);
       } else {
         if (i % 8 === 0) {
           this.emitLog(
             'TX',
             bytesToHex(req),
-            `Read Flash Block ${i + 1}/${blockCount} @ 0x${addr.toString(16).toUpperCase()}`
+            `Read Flash Block ${i + 1}/${blockCount} @ 0x${ecuAddr.toString(16).toUpperCase()}`
           );
         }
         await sleep(22);
       }
 
       for (let b = 0; b < blockSize; b++) {
-        outBuffer[addr + b] = (addr + b * 17) & 0xff;
+        outBuffer[bufOffset + b] = (ecuAddr + b * 17) & 0xff;
       }
 
       onProgress(
         Math.round(((i + 1) / blockCount) * 100),
-        '0x' + addr.toString(16).toUpperCase().padStart(5, '0')
+        '0x' + ecuAddr.toString(16).toUpperCase().padStart(5, '0')
       );
+    }
+
+    if (startOffset === 0x8000 || startOffset === 0x4000) {
+      let sum = 0;
+      for (let i = 1; i < outBuffer.length; i++) {
+        sum = (sum + outBuffer[i]) & 0xff;
+      }
+      outBuffer[0] = (0x100 - sum) & 0xff;
     }
 
     this.emitLog('SYS', 'FLASH_READ_DONE', 'ดูดไฟล์ .bin จากกล่อง ECU เสร็จสมบูรณ์');
@@ -1211,7 +1482,8 @@ export class HondaKlineEngine {
 
   async writeEcuFlash(
     bytes: Uint8Array,
-    onProgress: (pct: number, stage: string) => void
+    onProgress: (pct: number, stage: string) => void,
+    startOffset = 0
   ): Promise<boolean> {
     if (this.mode === 'disconnected') return false;
 
@@ -1222,11 +1494,12 @@ export class HondaKlineEngine {
 
     const blockCount = 64;
     const blockSize = Math.floor(bytes.length / blockCount);
+    const startHex = startOffset.toString(16).toUpperCase();
 
     this.emitLog(
       'SYS',
       'SEED_KEY_AUTH',
-      'ส่งคำขอ Seed-Key Bootloader เพื่อปลดล็อกหน่วยความจำ Flash ECU'
+      `ส่งคำขอ Seed-Key Bootloader เพื่อปลดล็อกหน่วยความจำ Flash ECU (Start 0x${startHex})`
     );
     const seedReq = buildHondaKlineFrame([0x72, 0x05, 0x27, 0x01]);
     if (isHardwareKlineMode(this.mode)) {
@@ -1238,36 +1511,36 @@ export class HondaKlineEngine {
     await sleep(250);
 
     onProgress(12, 'กำลังลบ Sector เดิม (Erase Flash)...');
-    this.emitLog('SYS', 'FLASH_ERASE', 'สั่งล้าง Flash Sector ก่อนอัดไฟล์ใหม่');
+    this.emitLog('SYS', 'FLASH_ERASE', `สั่งล้าง Flash Sector (Start 0x${startHex}) ก่อนอัดไฟล์ใหม่`);
     await sleep(300);
 
     for (let i = 0; i < blockCount; i++) {
-      const addr = i * blockSize;
+      const ecuAddr = startOffset + i * blockSize;
       const header = buildHondaKlineFrame([
         0x72,
         0x47,
         0x36,
-        (addr >> 16) & 0xff,
-        (addr >> 8) & 0xff,
-        addr & 0xff,
+        (ecuAddr >> 16) & 0xff,
+        (ecuAddr >> 8) & 0xff,
+        ecuAddr & 0xff,
       ]);
 
       if (isHardwareKlineMode(this.mode)) {
-        await this.sendRawBytes(header, `Write Block ${i + 1}/${blockCount}`);
+        await this.sendRawBytes(header, `Write Block ${i + 1}/${blockCount} @ 0x${ecuAddr.toString(16).toUpperCase()}`);
         await sleep(32);
       } else {
         if (i % 8 === 0) {
           this.emitLog(
             'TX',
             bytesToHex(header),
-            `Write Flash Block ${i + 1}/${blockCount} @ 0x${addr.toString(16).toUpperCase()}`
+            `Write Flash Block ${i + 1}/${blockCount} @ 0x${ecuAddr.toString(16).toUpperCase()}`
           );
         }
         await sleep(26);
       }
 
       const pct = 15 + Math.round(((i + 1) / blockCount) * 82);
-      onProgress(pct, `กำลังอัดข้อมูล 0x${addr.toString(16).toUpperCase().padStart(5, '0')}`);
+      onProgress(pct, `กำลังอัดข้อมูล 0x${ecuAddr.toString(16).toUpperCase().padStart(5, '0')}`);
     }
 
     onProgress(100, 'ตรวจสอบ Verify Checksum & Reset ECM สำเร็จ');

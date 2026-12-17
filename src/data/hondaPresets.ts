@@ -1,4 +1,4 @@
-import { fixAllChecksums } from '../engine/checksumEngine';
+import { detectHondaChecksumLayout, fixAllChecksums } from '../engine/checksumEngine';
 import { parseXdfXml, writeConstantValue, writeFlagState, writeTableCell } from '../engine/xdfParser';
 import { EcuProject, HondaModelPresetSpec } from '../types/ecu';
 
@@ -16,7 +16,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9300,
     defaultIdleRpm: 1500,
     maxRpmAxis: [1500, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10500],
@@ -39,7 +39,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9300,
     defaultIdleRpm: 1500,
     maxRpmAxis: [1500, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10500],
@@ -62,7 +62,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9000,
     defaultIdleRpm: 1500,
     maxRpmAxis: [1500, 2400, 3300, 4200, 5200, 6200, 7200, 8200, 9200, 10000],
@@ -85,7 +85,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x11,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 8800,
     defaultIdleRpm: 1500,
     maxRpmAxis: [1500, 2400, 3300, 4200, 5200, 6200, 7200, 8200, 9000, 9800],
@@ -108,7 +108,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9300,
     defaultIdleRpm: 1500,
     maxRpmAxis: [1500, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10500],
@@ -131,7 +131,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9800,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11000],
@@ -177,7 +177,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9800,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11000],
@@ -200,7 +200,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x11,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9500,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10800],
@@ -223,7 +223,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9800,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11000],
@@ -246,7 +246,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9800,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11000],
@@ -338,7 +338,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9900,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11200],
@@ -361,7 +361,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9800,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11000],
@@ -384,7 +384,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9800,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11000],
@@ -407,7 +407,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9800,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11000],
@@ -430,7 +430,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x11,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9600,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10800],
@@ -499,7 +499,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9800,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11200],
@@ -637,7 +637,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9800,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11200],
@@ -683,7 +683,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x11,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9500,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10600],
@@ -729,7 +729,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9700,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10800],
@@ -752,7 +752,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9800,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11000],
@@ -775,7 +775,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9700,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10800],
@@ -798,7 +798,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9600,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10800],
@@ -821,7 +821,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9800,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10800],
@@ -844,7 +844,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9700,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10800],
@@ -867,7 +867,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9700,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10800],
@@ -936,7 +936,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9300,
     defaultIdleRpm: 1700,
     maxRpmAxis: [1700, 2400, 3300, 4200, 5200, 6200, 7200, 8200, 9200, 10400],
@@ -1122,7 +1122,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9300,
     defaultIdleRpm: 1400,
     maxRpmAxis: [1400, 2200, 3200, 4200, 5200, 6200, 7200, 8200, 9200, 10600],
@@ -1145,7 +1145,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9300,
     defaultIdleRpm: 1400,
     maxRpmAxis: [1400, 2200, 3200, 4200, 5200, 6200, 7200, 8200, 9200, 10600],
@@ -1243,7 +1243,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x11,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9200,
     defaultIdleRpm: 1400,
     maxRpmAxis: [1400, 2200, 3200, 4200, 5200, 6200, 7200, 8200, 9200, 10600],
@@ -1266,7 +1266,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x11,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9200,
     defaultIdleRpm: 1400,
     maxRpmAxis: [1400, 2200, 3200, 4200, 5200, 6200, 7200, 8200, 9200, 10600],
@@ -1358,7 +1358,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9500,
     defaultIdleRpm: 1400,
     maxRpmAxis: [1400, 2400, 3400, 4400, 5400, 6400, 7400, 8400, 9400, 10800],
@@ -1427,7 +1427,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x11,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9300,
     defaultIdleRpm: 1400,
     maxRpmAxis: [1400, 2400, 3400, 4400, 5400, 6400, 7400, 8400, 9400, 10600],
@@ -1496,7 +1496,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x11,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9200,
     defaultIdleRpm: 1400,
     maxRpmAxis: [1400, 2200, 3200, 4200, 5200, 6200, 7200, 8200, 9200, 10500],
@@ -1519,7 +1519,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x11,
     flashSizeBytes: 49152,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9100,
     defaultIdleRpm: 1400,
     maxRpmAxis: [1400, 2200, 3200, 4200, 5200, 6200, 7200, 8200, 9200, 10400],
@@ -1565,7 +1565,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9400,
     defaultIdleRpm: 1400,
     maxRpmAxis: [1400, 2400, 3400, 4400, 5400, 6400, 7400, 8400, 9400, 10600],
@@ -1611,7 +1611,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9500,
     defaultIdleRpm: 1450,
     maxRpmAxis: [1450, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10800],
@@ -1628,13 +1628,13 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     displacementCc: 125,
     yearRange: '2016–2026',
     category: 'underbone',
-    ecuFamily: 'Keihin K26G / K26-B01',
+    ecuFamily: 'Keihin K26G / K26-B01 (64KB M16C)',
     ecmPartNumber: '38770-K26-G01',
     protocolLabel: 'Honda K-Line (10,400 bps · Table 11)',
     baudRate: 10400,
     klineTableId: 0x11,
-    flashSizeBytes: 32768,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    flashSizeBytes: 65536,
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9500,
     defaultIdleRpm: 1450,
     maxRpmAxis: [1450, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11000],
@@ -1643,21 +1643,21 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     ignBaseOffset: 1.5,
     hasVvaOrVtec: false,
     hasTcs: false,
-    notes: 'MSX 125SF / Grom 5 เกียร์ กล่อง K26-G01 เหมาะจูนแคม-ท่อ-ลิ้นโต และเดินหอบ',
+    notes: 'MSX 125SF / Grom 5 เกียร์ กล่อง 64KB (Start 0x8000 / CS 0x0) เหมาะจูนแคม-ท่อ-ลิ้นโต และเดินหอบ',
   },
   {
     id: 'msx-125sf-k26-b02',
-    modelName: 'Honda MSX 125SF (ไฟ 2 ตา LED · K26-B02)',
+    modelName: 'Honda MSX 125SF (ไฟ 2 ตา LED · K26-B02/B13)',
     displacementCc: 125,
     yearRange: '2016–2020',
     category: 'underbone',
-    ecuFamily: 'Keihin K26-B02 (LED Double-Eye)',
+    ecuFamily: 'Keihin K26-B02 / B13 (64KB M16C)',
     ecmPartNumber: '38770-K26-B02',
     protocolLabel: 'Honda K-Line (10,400 bps · Table 11)',
     baudRate: 10400,
     klineTableId: 0x11,
-    flashSizeBytes: 32768,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    flashSizeBytes: 65536,
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9500,
     defaultIdleRpm: 1450,
     maxRpmAxis: [1450, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11000],
@@ -1666,7 +1666,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     ignBaseOffset: 1.5,
     hasVvaOrVtec: false,
     hasTcs: false,
-    notes: 'MSX 125SF ไฟหน้า LED 2 ชั้น กล่อง K26-B02 จูนเดินหอบ ปลดรอบ และชดเชยหัวฉีดแต่ง',
+    notes: 'MSX 125SF กล่อง 64KB (K26-B02 / B13 / C31 · Start 0x8000 · Checksum 0x0) จูนเดินหอบ ปลดรอบ และชดเชยหัวฉีดแต่ง',
   },
   {
     id: 'msx-125-k26-901',
@@ -1674,13 +1674,13 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     displacementCc: 125,
     yearRange: '2013–2015',
     category: 'underbone',
-    ecuFamily: 'Keihin K26-901',
+    ecuFamily: 'Keihin K26-901 (48KB M16C)',
     ecmPartNumber: '38770-K26-901',
     protocolLabel: 'Honda K-Line (10,400 bps · Table 11)',
     baudRate: 10400,
     klineTableId: 0x11,
-    flashSizeBytes: 32768,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    flashSizeBytes: 49152,
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9400,
     defaultIdleRpm: 1450,
     maxRpmAxis: [1450, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 10800],
@@ -1689,7 +1689,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     ignBaseOffset: 1,
     hasVvaOrVtec: false,
     hasTcs: false,
-    notes: 'MSX 125 ตัวเก่าไฟตาเดียว กล่อง K26-901 จูนน้ำมันและปลดรอบตัด 10,800 RPM',
+    notes: 'MSX 125 ตัวเก่าไฟตาเดียว กล่อง 48KB (Start 0x4000 / CS 0x0) จูนน้ำมันและปลดรอบตัด 10,800 RPM',
   },
   {
     id: 'monkey-125-k0f',
@@ -1703,7 +1703,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 9500,
     defaultIdleRpm: 1450,
     maxRpmAxis: [1450, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500, 11000],
@@ -1726,7 +1726,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 11000,
     defaultIdleRpm: 1500,
     maxRpmAxis: [1500, 2800, 4000, 5200, 6500, 7800, 9000, 10200, 11200, 12200],
@@ -1868,7 +1868,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 11200,
     defaultIdleRpm: 1500,
     maxRpmAxis: [1500, 2800, 4000, 5200, 6500, 7800, 9000, 10200, 11200, 12200],
@@ -1891,7 +1891,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 11400,
     defaultIdleRpm: 1500,
     maxRpmAxis: [1500, 2800, 4000, 5200, 6500, 7800, 9000, 10200, 11400, 12500],
@@ -1914,7 +1914,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 11200,
     defaultIdleRpm: 1500,
     maxRpmAxis: [1500, 2800, 4000, 5200, 6500, 7800, 9000, 10200, 11200, 12200],
@@ -1937,7 +1937,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 65536,
-    checksumAlgorithm: 'keihin-16bit-sum',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 11500,
     defaultIdleRpm: 1500,
     maxRpmAxis: [1500, 2800, 4000, 5200, 6500, 7800, 9000, 10200, 11400, 12500],
@@ -2190,7 +2190,7 @@ export const HONDA_MODEL_PRESETS: HondaModelPresetSpec[] = [
     baudRate: 10400,
     klineTableId: 0x17,
     flashSizeBytes: 524288,
-    checksumAlgorithm: 'honda-sh725xx-crc16',
+    checksumAlgorithm: 'keihin-8bit-twos',
     defaultRevLimit: 12600,
     defaultIdleRpm: 1300,
     maxRpmAxis: [1300, 2500, 3800, 5200, 6500, 8000, 9500, 11000, 12200, 13500],
@@ -2370,13 +2370,14 @@ ${tpsLabels}
   const fuelDecimals = spec.id === 'wave-110i-k58-t81' ? 3 : 2;
   const fuelEq = fuelDecimals === 3 ? 'X*0.001' : 'X*0.01';
 
-  const csBits =
-    spec.checksumAlgorithm === 'honda-sh705x-32bit'
-      ? 32
-      : spec.checksumAlgorithm === 'keihin-8bit-twos'
-      ? 8
-      : 16;
-  const storeAddr = spec.flashSizeBytes - csBits / 8;
+  const detectedCs = detectHondaChecksumLayout(
+    new Uint8Array(spec.flashSizeBytes),
+    spec.checksumAlgorithm
+  );
+  const csBits = detectedCs.region.storeSizeBits;
+  const csStartAddr = detectedCs.region.startAddress;
+  const csEndAddr = detectedCs.region.endAddress;
+  const storeAddr = detectedCs.region.storeAddress;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <XDFFORMAT version="1.70">
@@ -2777,7 +2778,7 @@ ${yAxisXml}
 
   <XDFCHECKSUM uniqueid="cs-main-rom">
     <title>${spec.ecuFamily} Main Flash Checksum</title>
-    <REGION algorithm="${spec.checksumAlgorithm}" startaddress="0x0000" endaddress="0x${(spec.flashSizeBytes - 1).toString(16).toUpperCase()}" storeaddress="0x${storeAddr.toString(16).toUpperCase()}" datasizebits="${csBits}" calculationmethod="0x00" />
+    <REGION algorithm="${spec.checksumAlgorithm}" startaddress="0x${csStartAddr.toString(16).toUpperCase().padStart(4, '0')}" endaddress="0x${csEndAddr.toString(16).toUpperCase()}" storeaddress="0x${storeAddr.toString(16).toUpperCase().padStart(4, '0')}" datasizebits="${csBits}" calculationmethod="0x00" />
   </XDFCHECKSUM>
 </XDFFORMAT>`;
 }
@@ -2789,9 +2790,14 @@ export function createProjectFromPreset(spec: HondaModelPresetSpec): EcuProject 
 
   // Fill deterministic realistic Honda ROM header & padding
   bytes.fill(0xff);
+  const reserveByteZeroForCs = xdf.checksums[0]?.storeAddress === 0;
+  const headerOffset = reserveByteZeroForCs ? 1 : 0;
+  if (reserveByteZeroForCs) {
+    bytes[0] = 0x00;
+  }
   const headerStr = `HONDA-PGMFI|${spec.ecmPartNumber}|${spec.ecuFamily}|${spec.modelName}`;
-  for (let i = 0; i < headerStr.length && i < 128; i++) {
-    bytes[i] = headerStr.charCodeAt(i);
+  for (let i = 0; i < headerStr.length && i + headerOffset < 128; i++) {
+    bytes[headerOffset + i] = headerStr.charCodeAt(i);
   }
   // Fill calibration shadow region with realistic baseline bytes
   for (let i = 0x200; i < 0x1000; i++) {
