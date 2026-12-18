@@ -73,9 +73,20 @@ export function writeUintToBuffer(
 }
 
 export function getChecksumBitWidth(algo: ChecksumAlgorithm): 8 | 16 | 32 {
-  if (algo === 'honda-sh705x-32bit') return 32;
+  if (algo === 'honda-sh705x-32bit' || algo === 'shindengen-acg-native') return 32;
   if (algo === 'keihin-8bit-twos') return 8;
   return 16;
+}
+
+export function isShindengenAcgRom(bytes: Uint8Array): boolean {
+  const len = bytes.length;
+  return (
+    len >= 65536 &&
+    bytes[len - 4] === 0x5a &&
+    bytes[len - 3] === 0x5a &&
+    bytes[len - 2] === 0x5a &&
+    bytes[len - 1] === 0x5a
+  );
 }
 
 function is8BitSumZero(bytes: Uint8Array, start: number, end: number): boolean {
@@ -94,7 +105,8 @@ function is8BitSumZero(bytes: Uint8Array, start: number, end: number): boolean {
  * - 56 KB (57,344 B)       : Start 0x0000, Checksum @ 0xDFEF (8-bit Two's Complement)
  * - 64 KB (65,536 B)       : Start 0x8000, Checksum @ 0x0000 (8-bit Two's Complement, sum(0x0000..0xFFFF)==0)
  * - 92/96 KB (94208/98304) : Start 0x8000, Checksum @ 0x0000 (8-bit Two's Complement)
- * - 256 KB (262,144 B)     : Start 0x0000, Checksum @ 0x3FFF8 (8-bit) or 0x3FFFC (32-bit SH705x)
+ * - 256 KB (262,144 B)     : Start 0x0000, Checksum @ 0x3FFF8 (8-bit Keihin) or 0x3FFFC (SH705x) or 5A5A5A5A (Shindengen ACG)
+ * - 384 KB (393,216 B)     : Start 0x0000, 5A5A5A5A Shindengen ACG (PCX 150/160, Click 125)
  * - 512 KB (524,288 B)     : Start 0x0000, Checksum @ 0x7FFF8 (8-bit)
  * - 768 KB (786,432 B)     : Start 0x0000, Range 0x10000..0xBFFFF, Checksum @ 0xBFFF8 (8-bit)
  * - 1024 KB (1,048,576 B)  : Start 0x0000, Checksum @ 0xFFFF8 (or 0x7FFF8 for K64) (8-bit)
@@ -105,6 +117,23 @@ export function detectHondaChecksumLayout(
 ): DetectedHondaChecksumLayout {
   const len = bytes.length;
   const endAddr = Math.max(0, len - 1);
+
+  if (explicitAlgo === 'shindengen-acg-native' || (!explicitAlgo && isShindengenAcgRom(bytes))) {
+    return {
+      flashStartOffset: 0x0000,
+      label: `Honda ACG Shindengen (${(len / 1024).toFixed(0)} KB · 5A5A5A5A · Flasher Native)`,
+      region: {
+        id: 'auto-honda-shindengen-acg',
+        title: 'Honda ACG Shindengen (Trailer 5A5A5A5A · Flasher Native)',
+        algorithm: 'shindengen-acg-native',
+        startAddress: 0,
+        endAddress: endAddr,
+        storeAddress: Math.max(0, len - 4),
+        storeSizeBits: 32,
+        lsbFirst: false,
+      },
+    };
+  }
 
   if (explicitAlgo === 'honda-sh705x-32bit') {
     const storeAddr = len === 262144 ? 0x3fffc : len === 524288 ? 0x7fffc : Math.max(0, len - 4);
@@ -413,7 +442,35 @@ export function computeBlockChecksum(
       }
       return crc & 0xffff;
     }
+
+    case 'shindengen-acg-native': {
+      return 0x5a5a5a5a;
+    }
   }
+}
+
+export function isChecksumRegionCompatible(
+  region: XdfChecksumRegion,
+  romLength: number
+): boolean {
+  if (romLength <= 0) return false;
+  if (region.endAddress <= region.startAddress || region.endAddress >= romLength) {
+    return false;
+  }
+  const storeBytes = region.storeSizeBits / 8;
+  if (region.storeAddress < 0 || region.storeAddress + storeBytes > romLength) {
+    return false;
+  }
+  // For standard Keihin M16C / 32KB / 48KB / 64KB ROMs, a full-ROM region starting at 0x0000
+  // must match the actual ROM size (prevents a 32KB 0x0000..0x7FFF @ 0x7FFE region leaking onto 48KB/64KB ROMs)
+  if (
+    (romLength === 32768 || romLength === 49152 || romLength === 65536) &&
+    region.startAddress === 0 &&
+    region.endAddress !== romLength - 1
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function resolveEffectiveChecksumRegions(
@@ -425,8 +482,13 @@ export function resolveEffectiveChecksumRegions(
   const clampStoreAddr = (addr: number, bits: 8 | 16 | 32) =>
     Math.max(0, Math.min(Math.max(0, bytes.length - bits / 8), addr));
 
-  if (regions.length > 0) {
-    return regions.map((r, idx) => {
+  // If ROM carries the Shindengen ACG 5A 5A 5A 5A trailer and XDF had no matching region,
+  // never force a Keihin 8-bit/16-bit fallback that would corrupt 0x3FFF8 or 0x5FFFF.
+  const isShindengen = isShindengenAcgRom(bytes);
+  const compatibleRegions = regions.filter((r) => isChecksumRegionCompatible(r, bytes.length));
+
+  if (compatibleRegions.length > 0 && !(isShindengen && compatibleRegions[0]?.algorithm !== 'shindengen-acg-native' && (!fallbackAlgo || fallbackAlgo === 'shindengen-acg-native'))) {
+    return compatibleRegions.map((r, idx) => {
       const effectiveAlgo = fallbackAlgo ?? r.algorithm;
       const effectiveBits =
         effectiveAlgo === r.algorithm ? r.storeSizeBits : getChecksumBitWidth(effectiveAlgo);
@@ -443,7 +505,19 @@ export function resolveEffectiveChecksumRegions(
     });
   }
 
-  const detected = detectHondaChecksumLayout(bytes, fallbackAlgo);
+  // If XDF had regions for a different ROM size (e.g., 32KB keihin-16bit-sum) and fallbackAlgo came from it,
+  // avoid forcing a mismatched 32KB algorithm onto a 48KB/64KB ROM (or onto Shindengen 5A5A5A5A ROMs).
+  const hadMismatchedRegions = regions.length > 0;
+  const effectiveFallback =
+    isShindengen && (fallbackAlgo === 'keihin-8bit-twos' || fallbackAlgo === 'keihin-16bit-sum')
+      ? undefined
+      : hadMismatchedRegions &&
+          (bytes.length === 49152 || bytes.length === 65536) &&
+          fallbackAlgo === regions[0]?.algorithm
+        ? undefined
+        : fallbackAlgo;
+
+  const detected = detectHondaChecksumLayout(bytes, effectiveFallback);
   const region = { ...detected.region };
   if (storeAddressOverride !== undefined && Number.isFinite(storeAddressOverride)) {
     region.storeAddress = clampStoreAddr(storeAddressOverride, region.storeSizeBits);
@@ -501,9 +575,7 @@ export function fixAllChecksums(
   );
   const initialResults = verifyAllChecksums(
     updatedBytes,
-    effectiveRegions,
-    fallbackAlgo,
-    storeAddressOverride
+    effectiveRegions
   );
   let patchedCount = 0;
 
@@ -523,9 +595,7 @@ export function fixAllChecksums(
 
   const finalResults = verifyAllChecksums(
     updatedBytes,
-    effectiveRegions,
-    fallbackAlgo,
-    storeAddressOverride
+    effectiveRegions
   );
   return { updatedBytes, results: finalResults, patchedCount };
 }

@@ -4,7 +4,6 @@ import {
   ChevronDown,
   Cpu,
   Database,
-  Flame,
   Gauge,
   Maximize2,
   Menu,
@@ -18,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConnectionMode, EcuProject, WorkspaceTab } from '../types/ecu';
+import { lookupHondaEcuByCalId } from '../data/hondaPresets';
 import { isWebSerialSupported, isWebUsbSupported } from '../engine/klineSerial';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -54,14 +54,8 @@ const NAV_ITEMS: {
   {
     id: 'tuning',
     label: 'ตารางจูน 2D / 3D Map',
-    subLabel: 'จูนน้ำมัน องศาไฟ ลิมิตรอบ และแสดงพื้นผิว 3 มิติพร้อมระดับสี',
+    subLabel: 'จูนน้ำมัน องศาไฟ ลิมิตรอบ Target λ/AFR, Auto-Tune และ 3D Map',
     icon: SlidersHorizontal,
-  },
-  {
-    id: 'autotune',
-    label: 'Auto-Tune AFR อัตโนมัติ',
-    subLabel: 'เก็บค่า AFR จริงเทียบ Target และปรับจูนน้ำมันอัตโนมัติ',
-    icon: Flame,
   },
   {
     id: 'gauge',
@@ -116,80 +110,93 @@ export const TopBar: React.FC<TopBarProps> = ({
   const serialSupported = isWebSerialSupported();
   const usbSupported = isWebUsbSupported();
   const canConnectHardware = serialSupported || usbSupported;
+  const matchedConnectedEcu = ecuIdHex ? lookupHondaEcuByCalId(ecuIdHex) : null;
+  const cleanEcuId = ecuIdHex ? ecuIdHex.replace(/[^0-9A-F]/gi, '').toUpperCase() : null;
+  const connectedEcuText = cleanEcuId
+    ? matchedConnectedEcu
+      ? `${matchedConnectedEcu.shortLabel}  ${cleanEcuId}`
+      : `ID ${cleanEcuId}`
+    : 'กำลังอ่าน ID...';
+  const connectedEcuTooltip = cleanEcuId
+    ? matchedConnectedEcu
+      ? `อ่านค่าจากกล่อง ECU สำเร็จ: ${matchedConnectedEcu.modelName} (${matchedConnectedEcu.ecmPartNumber}) · ID ${cleanEcuId}`
+      : `อ่านรหัสกล่อง ECU สำเร็จ: ID ${cleanEcuId} (ยังไม่พบชื่อรุ่นในฐานข้อมูล)`
+    : 'เชื่อมต่อสายแล้ว กำลังอ่านหมายเลข ID จากกล่อง ECU Honda...';
 
   return (
-    <header className="h-11 shrink-0 bg-[#0D1018] border-b border-[#242B3B] px-3 flex items-center justify-between gap-4 relative z-40">
+    <header className="h-9 shrink-0 bg-[#0D1018] border-b border-[#242B3B] px-2.5 flex items-center justify-between gap-2 relative z-40">
       {/* Zone 1: Top-Left Hidden Navigation Drawer Trigger + Brand Wordmark */}
-      <div className="flex items-center gap-3 min-w-0" ref={menuRef}>
+      <div className="flex items-center gap-2 min-w-0" ref={menuRef}>
         <button
           type="button"
           onClick={() => setMenuOpen((v) => !v)}
-          className="h-8 px-2.5 rounded-md bg-[#171C28] hover:bg-[#1F2636] border border-[#2B3346] text-slate-100 flex items-center gap-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+          className="h-7 px-2 rounded-md bg-[#171C28] hover:bg-[#1F2636] border border-[#2B3346] text-slate-100 flex items-center gap-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
           aria-expanded={menuOpen}
           title="เปิดเมนูหัวข้อทั้งหมด"
         >
-          {menuOpen ? <X className="w-4 h-4 text-rose-400" /> : <Menu className="w-4 h-4 text-rose-400" />}
+          {menuOpen ? <X className="w-3.5 h-3.5 text-rose-400" /> : <Menu className="w-3.5 h-3.5 text-rose-400" />}
           <span>หัวข้อ</span>
-          <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${menuOpen ? 'rotate-180' : ''}`} />
+          <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${menuOpen ? 'rotate-180' : ''}`} />
         </button>
 
-        <span className="text-sm font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-          Honda PGM-FI Studio
+        <span className="text-xs font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+          Honda PGM-FI
         </span>
 
         <span className="text-slate-600 select-none shrink-0" aria-hidden="true">
           ·
         </span>
 
-        <span className="text-xs font-medium text-cyan-400 whitespace-nowrap truncate max-w-[165px]">
+        <span className="text-[11px] font-medium text-cyan-400 whitespace-nowrap truncate max-w-[135px]">
           {currentNav.label}
         </span>
 
-        {activeProject && (
-          <div className="flex items-center gap-1.5 min-w-0">
-            <div
-              className="flex items-center gap-1 bg-[#121723] border border-[#263044] rounded px-2 py-0.5 text-[11px] font-mono-tabular whitespace-nowrap shrink-0"
-              title={
-                connectionMode !== 'disconnected'
-                  ? `ID กล่อง ECU ขณะเชื่อมต่อ: ${ecuIdHex || 'กำลังอ่าน...'} (พาร์ท ${activeProject.ecmPartNumber})`
-                  : `หมายเลขกล่อง ECU: ${activeProject.ecmPartNumber} (${activeProject.modelName})`
-              }
-            >
-              <span className="text-slate-400">กล่อง:</span>
-              <span className="text-cyan-300 font-semibold">
-                {connectionMode !== 'disconnected'
-                  ? ecuIdHex || 'กำลังอ่าน...'
-                  : activeProject.ecmPartNumber}
-              </span>
-            </div>
+        {(connectionMode !== 'disconnected' || activeProject) && (
+          <div className="flex items-center gap-1 min-w-0 overflow-hidden">
+            {connectionMode !== 'disconnected' && (
+              <div
+                className="flex items-center gap-1 bg-[#121723] rounded px-1.5 py-0.5 text-[10.5px] font-mono-tabular whitespace-nowrap shrink-0 border border-cyan-500/45 max-w-[270px]"
+                title={connectedEcuTooltip}
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse shrink-0" />
+                <span className="text-slate-400 shrink-0">กล่อง:</span>
+                <span className="text-cyan-300 font-semibold truncate">
+                  {connectedEcuText}
+                </span>
+              </div>
+            )}
 
-            <div
-              className="flex items-center gap-1 bg-[#121723] border border-[#263044] rounded px-2 py-0.5 text-[11px] font-mono-tabular min-w-0 max-w-[175px]"
-              title={`ไฟล์ XDF: ${activeProject.xdfFileName}`}
-            >
-              <span className="text-slate-400 shrink-0">XDF:</span>
-              <span className="text-emerald-300 font-medium truncate">{activeProject.xdfFileName}</span>
-            </div>
+            {activeProject && (
+              <>
+                <div
+                  className="flex items-center gap-1 bg-[#121723] border border-[#263044] rounded px-1.5 py-0.5 text-[10.5px] font-mono-tabular min-w-0 max-w-[135px]"
+                  title={`ไฟล์ XDF: ${activeProject.xdfFileName}`}
+                >
+                  <span className="text-slate-400 shrink-0">XDF:</span>
+                  <span className="text-emerald-300 font-medium truncate">{activeProject.xdfFileName}</span>
+                </div>
 
-            <div
-              className="flex items-center gap-1 bg-[#121723] border border-amber-500/40 rounded px-2 py-0.5 text-[11px] font-mono-tabular min-w-0 max-w-[190px]"
-              title={`ไฟล์ที่โหลดใช้งาน: ${activeProject.binFileName}`}
-            >
-              <span className="text-slate-400 shrink-0">ไฟล์:</span>
-              <span className="text-amber-300 font-semibold truncate">{activeProject.binFileName}</span>
-            </div>
+                <div
+                  className="flex items-center gap-1 bg-[#121723] border border-amber-500/40 rounded px-1.5 py-0.5 text-[10.5px] font-mono-tabular min-w-0 max-w-[145px]"
+                  title={`ไฟล์ที่โหลดใช้งาน: ${activeProject.binFileName}`}
+                >
+                  <span className="text-slate-400 shrink-0">ไฟล์:</span>
+                  <span className="text-amber-300 font-semibold truncate">{activeProject.binFileName}</span>
+                </div>
 
-            {hasUnsavedChanges && (
-              <span className="inline text-[11px] text-amber-400 font-medium whitespace-nowrap shrink-0">
-                (แก้ไขแล้ว)
-              </span>
+                {hasUnsavedChanges && (
+                  <span className="inline text-[10.5px] text-amber-400 font-medium whitespace-nowrap shrink-0">
+                    *แก้ไข
+                  </span>
+                )}
+              </>
             )}
           </div>
         )}
 
         {/* Tucked Top-Corner Navigation Menu */}
         {menuOpen && (
-          <div className="absolute top-11 left-3 w-[340px] bg-[#11151E] border border-[#2A3347] rounded-lg shadow-2xl p-1.5 z-50">
+          <div className="absolute top-9 left-0 w-[340px] bg-[#11151E] border border-[#2A3347] rounded-lg shadow-2xl p-1.5 z-50">
             <div className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400 border-b border-[#1E2535] mb-1">
               เลือกหน้าการทำงาน (Workspace Modules)
             </div>
@@ -231,12 +238,12 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Zone 3: Primary Web Serial / K-Line Connection Control */}
-      <div className="flex items-center gap-2 shrink-0 relative" ref={connectRef}>
+      <div className="flex items-center gap-1.5 shrink-0 relative" ref={connectRef}>
         {isFullscreenSupported && onToggleFullscreen && (
           <button
             type="button"
             onClick={onToggleFullscreen}
-            className={`h-8 px-2.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               isFullscreen
                 ? 'bg-[#171C28] hover:bg-[#1F2636] border-[#2B3346] text-slate-300'
                 : 'bg-cyan-600/20 hover:bg-cyan-600/35 border-cyan-500/50 text-cyan-200'
@@ -264,7 +271,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onToggleOrientation}
-            className="h-8 px-2.5 rounded-md bg-[#171C28] hover:bg-[#1F2636] border border-[#2B3346] text-cyan-300 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-7 px-2 rounded-md bg-[#171C28] hover:bg-[#1F2636] border border-[#2B3346] text-cyan-300 text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             title={
               preferredOrientation === 'landscape'
                 ? 'สลับหน้าจอเป็นแนวตั้ง'
@@ -277,29 +284,17 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
         <PWAInstallButton />
         {connectionMode !== 'disconnected' && (
-          <div className="flex items-center gap-2 shrink-0">
-            <div
-              className="flex items-center gap-1.5 bg-[#0F1B29] border border-cyan-500/40 rounded px-2 py-0.5 text-[11px] font-mono-tabular whitespace-nowrap"
-              title="หมายเลข ID กล่อง ECU ที่อ่านได้ขณะเชื่อมต่อ"
-            >
-              <span className="text-slate-400">ID กล่อง:</span>
-              <span className="text-amber-300 font-bold tracking-wide">
-                {ecuIdHex || 'กำลังอ่าน...'}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 text-xs font-mono-tabular text-cyan-300 whitespace-nowrap">
-              <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-              <span>
-                {connectionMode === 'bench-sim'
-                  ? 'Bench Test'
-                  : connectionMode === 'webserial-bridge'
-                  ? 'K-Line Bridge'
-                  : connectionMode === 'webusb-ftdi'
-                  ? 'USB OTG 10,400 bps'
-                  : 'K-Line 10,400 bps'}
-              </span>
-            </div>
+          <div className="flex items-center gap-1 text-[11px] font-mono-tabular text-cyan-300 whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded bg-[#0F1B29] border border-cyan-500/30">
+            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+            <span>
+              {connectionMode === 'bench-sim'
+                ? 'Bench Test'
+                : connectionMode === 'webserial-bridge'
+                ? 'Bridge'
+                : connectionMode === 'webusb-ftdi'
+                ? 'OTG 10.4k'
+                : 'K-Line 10.4k'}
+            </span>
           </div>
         )}
 
@@ -307,7 +302,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={() => setConnectMenuOpen((v) => !v)}
-            className="h-8 px-3 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+            className="h-7 px-2.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
           >
             <PlugZap className="w-3.5 h-3.5" />
             <span>เชื่อมต่อ K-Line</span>
@@ -316,7 +311,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onDisconnect}
-            className="h-8 px-3 rounded-md bg-[#1B2230] hover:bg-rose-950/60 border border-[#323C52] hover:border-rose-500/50 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-7 px-2.5 rounded-md bg-[#1B2230] hover:bg-rose-950/60 border border-[#323C52] hover:border-rose-500/50 text-slate-200 text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Unplug className="w-3.5 h-3.5 text-rose-400" />
             <span>ตัดการเชื่อมต่อ</span>
@@ -324,7 +319,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
 
         {connectMenuOpen && connectionMode === 'disconnected' && (
-          <div className="absolute top-10 right-0 w-[330px] bg-[#11151E] border border-[#2A3347] rounded-lg shadow-2xl p-2 z-50">
+          <div className="absolute top-9 right-0 w-[330px] bg-[#11151E] border border-[#2A3347] rounded-lg shadow-2xl p-2 z-50">
             <div className="px-2 py-1 text-[11px] font-medium text-slate-400 border-b border-[#1E2535] mb-1.5">
               เลือกวิธีเชื่อมต่อกล่อง ECU Honda
             </div>

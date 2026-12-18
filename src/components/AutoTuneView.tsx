@@ -44,6 +44,7 @@ interface AutoTuneViewProps {
   ) => void;
   onStartBenchSim: () => void;
   onConnectWebSerial: () => void;
+  embedded?: boolean;
 }
 
 export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
@@ -54,6 +55,7 @@ export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
   onUpdateTargetAfrCell,
   onStartBenchSim,
   onConnectWebSerial,
+  embedded = false,
 }) => {
   const [isRunning, setIsRunning] = useState(true);
   const [displayLayer, setDisplayLayer] = useState<'correction' | 'target' | 'measured'>(
@@ -371,273 +373,166 @@ export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
     dispYUnit.toLowerCase().includes('tps') || dispYUnit.includes('%');
 
   return (
-    <div className="h-full w-full flex flex-col gap-2 p-2.5 overflow-hidden">
-      {/* Compact Collapsible Top Aside Strip (Controller + Safety Constraints) */}
-      <aside className="grid grid-cols-2 gap-2 shrink-0">
-        {/* Panel 1: Compact / Collapsible AFR Auto-Tune Controller */}
-        <div className="bg-[#11151E] border border-[#242B3B] rounded-lg px-3 py-2 flex flex-col gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Flame className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-              <h1 className="text-xs font-bold text-white whitespace-nowrap">
-                AFR Auto-Tune
-              </h1>
-              <span className="text-[11px] font-mono-tabular text-cyan-400 whitespace-nowrap">
-                · ปรับแล้ว {lastAutoAppliedCount}
-              </span>
-              {connectionMode !== 'disconnected' ? (
-                <span className="text-[11px] font-mono-tabular text-slate-200 whitespace-nowrap">
-                  · รถ <strong className="text-white">{curMeasuredAfr !== null ? curMeasuredAfr.toFixed(2) : '--'}</strong>{' '}
-                  / เป้า <strong className="text-emerald-400">{curTargetAfr.toFixed(1)}</strong>{' '}
-                  {afrDiff !== null && (
-                    <span
-                      className={
-                        Math.abs(afrDiff) < 0.3
-                          ? 'text-emerald-400'
-                          : afrDiff > 0
-                          ? 'text-amber-400'
-                          : 'text-rose-400'
-                      }
-                    >
-                      ({afrDiff > 0 ? '+' : ''}
-                      {afrDiff.toFixed(2)})
-                    </span>
-                  )}
-                </span>
-              ) : (
-                <span className="text-[11px] text-slate-400 truncate">· ยังไม่เชื่อมต่อ ECU</span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {connectionMode === 'disconnected' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={onConnectWebSerial}
-                    className="h-7 px-2 rounded bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold text-white cursor-pointer whitespace-nowrap"
+    <div
+      className={`h-full w-full flex flex-col gap-1.5 overflow-hidden ${
+        embedded ? '' : 'p-1.5'
+      }`}
+    >
+      {/* Unified Single-Row Auto-Tune Controller, Safety & Layer Toolbar */}
+      <aside className="bg-[#11151E] border border-[#242B3B] rounded-lg px-2 py-1 flex flex-col gap-1.5 shrink-0 relative z-30">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {/* Pinned Left: Title + Live AFR Summary */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Flame className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <h1 className="text-[11px] font-bold text-white whitespace-nowrap" title={fuelTable.title}>
+              Auto-Tune
+            </h1>
+            <span className="text-[10.5px] font-mono-tabular text-cyan-400 whitespace-nowrap">
+              ปรับ {lastAutoAppliedCount}
+            </span>
+            {connectionMode !== 'disconnected' ? (
+              <span className="text-[10.5px] font-mono-tabular text-slate-200 whitespace-nowrap">
+                · <strong className="text-white">{curMeasuredAfr !== null ? curMeasuredAfr.toFixed(2) : '--'}</strong>
+                /<strong className="text-emerald-400">{curTargetAfr.toFixed(1)}</strong>
+                {afrDiff !== null && (
+                  <span
+                    className={`ml-0.5 ${
+                      Math.abs(afrDiff) < 0.3
+                        ? 'text-emerald-400'
+                        : afrDiff > 0
+                        ? 'text-amber-400'
+                        : 'text-rose-400'
+                    }`}
                   >
-                    ต่อ K-Line
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onStartBenchSim}
-                    className="h-7 px-2 rounded bg-[#182030] hover:bg-[#232E45] text-[11px] text-slate-200 cursor-pointer whitespace-nowrap"
-                  >
-                    Bench Test
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => setIsRunning((r) => !r)}
-                className={`h-7 px-2 rounded text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                  isRunning
-                    ? 'bg-amber-600/20 border border-amber-500/50 text-amber-300'
-                    : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                }`}
-              >
-                {isRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                <span>{isRunning ? 'พัก' : 'เริ่ม'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleManualCommitAll}
-                className="h-7 px-2.5 rounded bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title="นำค่าชดเชยที่คำนวณได้ทั้งหมดเขียนลงตารางน้ำมันทันที"
-              >
-                <CheckCircle2 className="w-3 h-3" />
-                <span>ปรับเข้าตาราง</span>
-              </button>
-              <button
-                type="button"
-                onClick={resetSession}
-                className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#22293B] text-slate-300 cursor-pointer"
-                title="ล้างข้อมูล Cell Hits"
-              >
-                <RotateCcw className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowControllerDetail((v) => !v)}
-                className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#22293B] text-slate-300 cursor-pointer"
-                title={showControllerDetail ? 'พับเก็บแผงตัวเลขใหญ่' : 'ขยายดูตัวเลข AFR ขนาดใหญ่'}
-              >
-                {showControllerDetail ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
+                    ({afrDiff > 0 ? '+' : ''}
+                    {afrDiff.toFixed(2)})
+                  </span>
                 )}
-              </button>
-            </div>
+              </span>
+            ) : (
+              <span className="text-[10.5px] text-slate-400 whitespace-nowrap">· ออฟไลน์</span>
+            )}
           </div>
 
-          {showControllerDetail && (
-            <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-[#1E2535]">
-              <div className="p-2 rounded bg-[#0B0E15] border border-[#232A3B]">
-                <div className="text-[10px] text-slate-400">AFR จากรถ</div>
-                <div className="text-xl font-bold font-mono-tabular text-white mt-0.5">
-                  {curMeasuredAfr !== null ? curMeasuredAfr.toFixed(2) : '--'}
-                </div>
-              </div>
-              <div className="p-2 rounded bg-[#0B0E15] border border-[#232A3B]">
-                <div className="text-[10px] text-slate-400">Target AFR</div>
-                <div className="text-xl font-bold font-mono-tabular text-emerald-400 mt-0.5">
-                  {curTargetAfr.toFixed(1)}
-                </div>
-              </div>
-              <div className="p-2 rounded bg-[#0B0E15] border border-[#232A3B]">
-                <div className="text-[10px] text-slate-400">ส่วนต่าง</div>
-                <div
-                  className={`text-xl font-bold font-mono-tabular mt-0.5 ${
-                    afrDiff === null
-                      ? 'text-slate-400'
-                      : Math.abs(afrDiff) < 0.3
-                      ? 'text-emerald-400'
-                      : afrDiff > 0
-                      ? 'text-amber-400'
-                      : 'text-rose-400'
-                  }`}
+          {/* Scrollable Single-Line Controls Strip */}
+          <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {connectionMode === 'disconnected' && (
+              <>
+                <button
+                  type="button"
+                  onClick={onConnectWebSerial}
+                  className="h-7 px-2 rounded bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  {afrDiff !== null ? `${afrDiff > 0 ? '+' : ''}${afrDiff.toFixed(2)}` : '--'}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+                  ต่อสาย
+                </button>
+                <button
+                  type="button"
+                  onClick={onStartBenchSim}
+                  className="h-7 px-2 rounded bg-[#182030] hover:bg-[#232E45] text-[11px] text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Bench
+                </button>
+              </>
+            )}
 
-        {/* Panel 2: Compact / Collapsible Safety Constraints */}
-        <div className="bg-[#11151E] border border-[#242B3B] rounded-lg px-3 py-2 flex flex-col gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <ShieldCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <h2 className="text-xs font-bold text-white whitespace-nowrap">
-                เงื่อนไขความปลอดภัย
-              </h2>
-              <span className="text-[11px] font-mono-tabular text-slate-400 truncate">
-                · ECT≥{constraints.minEctTemp}°C · RPM≥{constraints.minRpm} · Hit≥
-                {constraints.minCellHits} · ±{constraints.maxTotalTrimPct}%
+            <button
+              type="button"
+              onClick={() => setIsRunning((r) => !r)}
+              className={`h-7 px-2 rounded text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                isRunning
+                  ? 'bg-amber-600/20 border border-amber-500/50 text-amber-300'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+              }`}
+            >
+              {isRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+              <span>{isRunning ? 'พัก' : 'เริ่ม'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleManualCommitAll}
+              className="h-7 px-2 rounded bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              title="นำค่าชดเชยที่คำนวณได้ทั้งหมดเขียนลงตารางน้ำมันทันที"
+            >
+              <CheckCircle2 className="w-3 h-3" />
+              <span>ปรับเข้าตาราง</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={resetSession}
+              className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#22293B] text-slate-300 cursor-pointer shrink-0"
+              title="ล้างข้อมูล Cell Hits"
+            >
+              <RotateCcw className="w-3 h-3" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowControllerDetail((v) => !v)}
+              className={`h-7 px-1.5 rounded cursor-pointer shrink-0 flex items-center gap-0.5 text-[10.5px] ${
+                showControllerDetail
+                  ? 'bg-cyan-600/25 text-cyan-200 border border-cyan-500/50'
+                  : 'bg-[#171C28] hover:bg-[#22293B] text-slate-300'
+              }`}
+              title={showControllerDetail ? 'พับเก็บแผงตัวเลขใหญ่' : 'ขยายดูตัวเลข AFR ขนาดใหญ่'}
+            >
+              <span>AFR</span>
+              {showControllerDetail ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </button>
+
+            <div className="w-px h-4 bg-[#242B3B] shrink-0 mx-0.5" />
+
+            {/* Compact Safety Auto-Apply + Constraints Toggle */}
+            <label className="flex items-center gap-1 text-[11px] cursor-pointer whitespace-nowrap shrink-0 px-1">
+              <input
+                type="checkbox"
+                checked={constraints.autoApplyLive}
+                onChange={(e) =>
+                  setConstraints((prev) => ({
+                    ...prev,
+                    autoApplyLive: e.target.checked,
+                  }))
+                }
+                className="accent-rose-500"
+              />
+              <span className="text-slate-200 font-medium">อัตโนมัติ</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setShowSafetyDetail((v) => !v)}
+              className={`h-7 px-2 rounded text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                showSafetyDetail
+                  ? 'bg-cyan-600/25 text-cyan-200 border border-cyan-500/50'
+                  : 'bg-[#171C28] hover:bg-[#22293B] text-slate-300'
+              }`}
+              title={`เงื่อนไขความปลอดภัย: ECT≥${constraints.minEctTemp}°C · RPM≥${constraints.minRpm} · Hit≥${constraints.minCellHits} · ±${constraints.maxTotalTrimPct}%`}
+            >
+              <ShieldCheck className="w-3 h-3 text-cyan-400" />
+              <Sliders className="w-3 h-3 text-slate-400" />
+              <span className="font-mono-tabular text-[10.5px]">
+                ≥{constraints.minEctTemp}°/{constraints.minRpm}
               </span>
-            </div>
+              {showSafetyDetail ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </button>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <label className="flex items-center gap-1.5 text-[11px] cursor-pointer whitespace-nowrap">
-                <input
-                  type="checkbox"
-                  checked={constraints.autoApplyLive}
-                  onChange={(e) =>
-                    setConstraints((prev) => ({
-                      ...prev,
-                      autoApplyLive: e.target.checked,
-                    }))
-                  }
-                  className="accent-rose-500"
-                />
-                <span className="text-slate-200 font-medium">ปรับอัตโนมัติ</span>
-              </label>
+            <div className="w-px h-4 bg-[#242B3B] shrink-0 mx-0.5" />
 
-              <button
-                type="button"
-                onClick={() => setShowSafetyDetail((v) => !v)}
-                className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#22293B] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title={showSafetyDetail ? 'พับเก็บตั้งค่าเงื่อนไข' : 'กางตั้งค่าเงื่อนไข'}
-              >
-                <Sliders className="w-3 h-3 text-cyan-400" />
-                <span>{showSafetyDetail ? 'พับเก็บ' : 'ตั้งค่า'}</span>
-                {showSafetyDetail ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
-            </div>
-          </div>
-
-          {showSafetyDetail && (
-            <div className="grid grid-cols-4 gap-2 pt-1.5 border-t border-[#1E2535] text-xs">
-              <label className="flex flex-col gap-0.5">
-                <span className="text-[10px] text-slate-400">ECT ขั้นต่ำ (°C)</span>
-                <input
-                  type="number"
-                  value={constraints.minEctTemp}
-                  onChange={(e) =>
-                    setConstraints((p) => ({
-                      ...p,
-                      minEctTemp: Number(e.target.value) || 0,
-                    }))
-                  }
-                  className="h-7 px-2 bg-[#090B10] border border-[#2A3347] rounded font-mono-tabular text-white text-xs"
-                />
-              </label>
-              <label className="flex flex-col gap-0.5">
-                <span className="text-[10px] text-slate-400">RPM ขั้นต่ำ</span>
-                <input
-                  type="number"
-                  step={100}
-                  value={constraints.minRpm}
-                  onChange={(e) =>
-                    setConstraints((p) => ({
-                      ...p,
-                      minRpm: Number(e.target.value) || 0,
-                    }))
-                  }
-                  className="h-7 px-2 bg-[#090B10] border border-[#2A3347] rounded font-mono-tabular text-white text-xs"
-                />
-              </label>
-              <label className="flex flex-col gap-0.5">
-                <span className="text-[10px] text-slate-400">Hit ขั้นต่ำ/ช่อง</span>
-                <input
-                  type="number"
-                  min={1}
-                  value={constraints.minCellHits}
-                  onChange={(e) =>
-                    setConstraints((p) => ({
-                      ...p,
-                      minCellHits: Math.max(1, Number(e.target.value) || 1),
-                    }))
-                  }
-                  className="h-7 px-2 bg-[#090B10] border border-[#2A3347] rounded font-mono-tabular text-white text-xs"
-                />
-              </label>
-              <label className="flex flex-col gap-0.5">
-                <span className="text-[10px] text-slate-400">จำกัดสูงสุด (±%)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={constraints.maxTotalTrimPct}
-                  onChange={(e) =>
-                    setConstraints((p) => ({
-                      ...p,
-                      maxTotalTrimPct: Math.max(1, Number(e.target.value) || 15),
-                    }))
-                  }
-                  className="h-7 px-2 bg-[#090B10] border border-[#2A3347] rounded font-mono-tabular text-white text-xs"
-                />
-              </label>
-            </div>
-          )}
-        </div>
-      </aside>
-
-      {/* Main Primary Full-Width Auto-Tune AFR Matrix with Stock Fuel & Fuel Heatmap Colors */}
-      <section className="flex-1 min-h-0 bg-[#11151E] border border-[#242B3B] rounded-lg flex flex-col overflow-hidden">
-        <div className="px-3 py-2 border-b border-[#242B3B] flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div>
-            <h2 className="text-xs font-bold text-white">
-              ตารางปรับน้ำมันอัตโนมัติ AFR — {fuelTable.title}
-            </h2>
-            <p className="text-[11px] text-slate-400">
-              แสดงค่าน้ำมันใหม่เทียบ <span className="text-slate-200">ค่าเดิมโรงงาน</span> พร้อมไล่เฉดสีระดับการจ่ายน้ำมันแบบตารางน้ำมันหลัก · กรอบฟ้า = ตำแหน่งทำงานจริง
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Table Display Controls (Moved from Section Header) */}
             {canTranspose && (
               <button
                 type="button"
                 onClick={() => setTransposeView((v) => !v)}
-                className={`px-2 py-1 rounded border text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                className={`h-7 px-1.5 rounded border text-[11px] font-medium flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0 ${
                   isTransposed
                     ? 'bg-cyan-600/25 border-cyan-500 text-cyan-200'
                     : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
@@ -645,48 +540,155 @@ export const AutoTuneView: React.FC<AutoTuneViewProps> = ({
                 title="สลับแกนแนวตั้ง (Y) กับแนวนอน (X)"
               >
                 <ArrowLeftRight className="w-3 h-3" />
-                <span>สลับแกน X↔Y</span>
+                <span>X↔Y</span>
               </button>
             )}
-            <div className="flex items-center gap-1 bg-[#090B10] p-0.5 rounded border border-[#242B3B]">
+
+            <div className="flex items-center gap-0.5 bg-[#090B10] p-0.5 rounded border border-[#242B3B] shrink-0">
               <button
                 type="button"
                 onClick={() => setDisplayLayer('correction')}
-                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
                   displayLayer === 'correction'
                     ? 'bg-rose-600 text-white'
                     : 'text-slate-300 hover:text-white'
                 }`}
+                title="แสดงค่าน้ำมัน + % ชดเชยเทียบค่าเดิมโรงงาน"
               >
-                ค่าน้ำมัน + % ชดเชย
+                น้ำมัน+%
               </button>
               <button
                 type="button"
                 onClick={() => setDisplayLayer('measured')}
-                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
                   displayLayer === 'measured'
                     ? 'bg-rose-600 text-white'
                     : 'text-slate-300 hover:text-white'
                 }`}
+                title="แสดง AFR ที่วัดได้เทียบค่าเดิม"
               >
-                AFR ที่วัดได้ + ค่าเดิม
+                AFR วัดได้
               </button>
               <button
                 type="button"
                 onClick={() => setDisplayLayer('target')}
-                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
                   displayLayer === 'target'
                     ? 'bg-rose-600 text-white'
                     : 'text-slate-300 hover:text-white'
                 }`}
+                title="ตั้งค่า Target AFR เป้าหมาย"
               >
-                ตั้งค่า Target AFR
+                Target AFR
               </button>
             </div>
           </div>
         </div>
 
-        <div className="flex-1 overflow-auto p-2.5">
+        {/* Collapsible Big AFR Readout Drawer */}
+        {showControllerDetail && (
+          <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-[#1E2535]">
+            <div className="p-2 rounded bg-[#0B0E15] border border-[#232A3B]">
+              <div className="text-[10px] text-slate-400">AFR จากรถ</div>
+              <div className="text-xl font-bold font-mono-tabular text-white mt-0.5">
+                {curMeasuredAfr !== null ? curMeasuredAfr.toFixed(2) : '--'}
+              </div>
+            </div>
+            <div className="p-2 rounded bg-[#0B0E15] border border-[#232A3B]">
+              <div className="text-[10px] text-slate-400">Target AFR</div>
+              <div className="text-xl font-bold font-mono-tabular text-emerald-400 mt-0.5">
+                {curTargetAfr.toFixed(1)}
+              </div>
+            </div>
+            <div className="p-2 rounded bg-[#0B0E15] border border-[#232A3B]">
+              <div className="text-[10px] text-slate-400">ส่วนต่าง</div>
+              <div
+                className={`text-xl font-bold font-mono-tabular mt-0.5 ${
+                  afrDiff === null
+                    ? 'text-slate-400'
+                    : Math.abs(afrDiff) < 0.3
+                    ? 'text-emerald-400'
+                    : afrDiff > 0
+                    ? 'text-amber-400'
+                    : 'text-rose-400'
+                }`}
+              >
+                {afrDiff !== null ? `${afrDiff > 0 ? '+' : ''}${afrDiff.toFixed(2)}` : '--'}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible Safety Constraints Drawer */}
+        {showSafetyDetail && (
+          <div className="grid grid-cols-4 gap-2 pt-1.5 border-t border-[#1E2535] text-xs">
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-slate-400">ECT ขั้นต่ำ (°C)</span>
+              <input
+                type="number"
+                value={constraints.minEctTemp}
+                onChange={(e) =>
+                  setConstraints((p) => ({
+                    ...p,
+                    minEctTemp: Number(e.target.value) || 0,
+                  }))
+                }
+                className="h-7 px-2 bg-[#090B10] border border-[#2A3347] rounded font-mono-tabular text-white text-xs"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-slate-400">RPM ขั้นต่ำ</span>
+              <input
+                type="number"
+                step={100}
+                value={constraints.minRpm}
+                onChange={(e) =>
+                  setConstraints((p) => ({
+                    ...p,
+                    minRpm: Number(e.target.value) || 0,
+                  }))
+                }
+                className="h-7 px-2 bg-[#090B10] border border-[#2A3347] rounded font-mono-tabular text-white text-xs"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-slate-400">Hit ขั้นต่ำ/ช่อง</span>
+              <input
+                type="number"
+                min={1}
+                value={constraints.minCellHits}
+                onChange={(e) =>
+                  setConstraints((p) => ({
+                    ...p,
+                    minCellHits: Math.max(1, Number(e.target.value) || 1),
+                  }))
+                }
+                className="h-7 px-2 bg-[#090B10] border border-[#2A3347] rounded font-mono-tabular text-white text-xs"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-slate-400">จำกัดสูงสุด (±%)</span>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                value={constraints.maxTotalTrimPct}
+                onChange={(e) =>
+                  setConstraints((p) => ({
+                    ...p,
+                    maxTotalTrimPct: Math.max(1, Number(e.target.value) || 15),
+                  }))
+                }
+                className="h-7 px-2 bg-[#090B10] border border-[#2A3347] rounded font-mono-tabular text-white text-xs"
+              />
+            </label>
+          </div>
+        )}
+      </aside>
+
+      {/* Main Primary Full-Width Auto-Tune AFR Matrix */}
+      <section className="flex-1 min-h-0 bg-[#11151E] border border-[#242B3B] rounded-lg flex flex-col overflow-hidden">
+        <div className="flex-1 overflow-auto p-2">
           <table
             className={`w-max min-w-full border-collapse font-mono-tabular ${
               isDenseGrid ? 'text-[10.5px]' : 'text-xs h-full'

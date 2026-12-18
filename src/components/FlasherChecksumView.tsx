@@ -13,8 +13,14 @@ import {
   detectHondaChecksumLayout,
   formatAddress,
   formatHexValue,
+  getChecksumBitWidth,
+  isChecksumRegionCompatible,
   verifyAllChecksums,
 } from '../engine/checksumEngine';
+import {
+  fetchStockBinBytes,
+  HONDA_STOCK_BIN_PRESETS,
+} from '../data/hondaPresets';
 import {
   isWebSerialSupported,
   isWebUsbSupported,
@@ -25,6 +31,7 @@ import {
   EcuProject,
   LiveTelemetryFrame,
   SerialPacketLog,
+  XdfChecksumRegion,
 } from '../types/ecu';
 
 interface FlasherChecksumViewProps {
@@ -62,6 +69,7 @@ type InterfaceFamily = 'ftdi' | 'j2534';
 const ALGO_OPTIONS: { id: ChecksumAlgorithm; label: string }[] = [
   { id: 'keihin-8bit-twos', label: 'Keihin 8-bit Two’s Complement (64KB/48KB M16C · CS 0x0 · HondaECU)' },
   { id: 'keihin-16bit-sum', label: 'Keihin 16-bit Sum (32KB K58 / Custom)' },
+  { id: 'shindengen-acg-native', label: 'Honda ACG Shindengen (256KB/384KB · 5A5A5A5A Trailer)' },
   { id: 'honda-sh705x-32bit', label: 'Honda SH705x 32-bit Block Sum (CRF / CBR500)' },
   { id: 'honda-sh725xx-crc16', label: 'Honda SH725xx CRC-16 (CBR250RR / CB650R)' },
 ];
@@ -74,17 +82,24 @@ function computeAutoOffsets(
   bytes: Uint8Array | null,
   fallbackSizeBytes: number,
   algoOverride?: ChecksumAlgorithm,
-  xdfChecksumStoreAddr?: number
+  xdfChecksumRegion?: XdfChecksumRegion
 ): { startHex: string; checksumHex: string; detectedAlgo: ChecksumAlgorithm; layoutLabel: string } {
   const safeSize = fallbackSizeBytes > 0 ? fallbackSizeBytes : 65536;
   const sample = bytes ?? new Uint8Array(safeSize);
-  const detected = detectHondaChecksumLayout(sample, algoOverride);
-  const csAddr =
-    xdfChecksumStoreAddr !== undefined &&
-    xdfChecksumStoreAddr >= 0 &&
-    xdfChecksumStoreAddr < sample.length
-      ? xdfChecksumStoreAddr
-      : detected.region.storeAddress;
+  const xdfMatchesRom =
+    xdfChecksumRegion !== undefined &&
+    isChecksumRegionCompatible(xdfChecksumRegion, sample.length);
+  // If project's XDF checksum was sized for a different ROM (e.g., 32KB 0x7FFE) on a 48KB/64KB ROM,
+  // ignore both the mismatched XDF region and its stale algorithm so M16C 0x0 layout auto-detects cleanly.
+  const effectiveAlgoOverride =
+    !xdfMatchesRom &&
+    xdfChecksumRegion !== undefined &&
+    (sample.length === 49152 || sample.length === 65536) &&
+    algoOverride === xdfChecksumRegion.algorithm
+      ? undefined
+      : algoOverride;
+  const detected = detectHondaChecksumLayout(sample, effectiveAlgoOverride);
+  const csAddr = xdfMatchesRom ? xdfChecksumRegion.storeAddress : detected.region.storeAddress;
   return {
     startHex: formatOffsetInput(detected.flashStartOffset),
     checksumHex: formatOffsetInput(csAddr),
@@ -140,7 +155,7 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
         project?.workingBytes ?? null,
         project?.workingBytes.length || 65536,
         project?.checksumAlgorithm,
-        project?.xdf.checksums[0]?.storeAddress
+        project?.xdf.checksums[0]
       ),
     [project]
   );
@@ -162,7 +177,7 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
       project.workingBytes,
       project.workingBytes.length,
       project.checksumAlgorithm,
-      project.xdf.checksums[0]?.storeAddress
+      project.xdf.checksums[0]
     );
     const is32 = auto.detectedAlgo === 'honda-sh705x-32bit';
     setSelectedAlgo(auto.detectedAlgo);
@@ -171,7 +186,13 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
     setSelectedFileBytesLen(project.workingBytes.length);
     setStartOffsetHex(auto.startHex);
     setChecksumOffsetHex(auto.checksumHex);
-  }, [project?.id, project?.binFileName, project?.workingBytes.length, project?.checksumAlgorithm]);
+  }, [
+    project?.id,
+    project?.binFileName,
+    project?.workingBytes.length,
+    project?.checksumAlgorithm,
+    project?.xdf.checksums,
+  ]);
 
   const parsedStartOffset = useMemo(() => {
     const parsed = parseInt(startOffsetHex || '0', 16);
@@ -226,6 +247,29 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
     setStatusMessage(
       `เลือกไฟล์ ${file.name} (${(buf.length / 1024).toFixed(0)} KB) — ${auto.layoutLabel} · Start 0x${auto.startHex} · CS 0x${auto.checksumHex}`
     );
+  };
+
+  const handleSelectBuiltInStockBin = async (specId: string) => {
+    const spec = HONDA_STOCK_BIN_PRESETS.find((s) => s.id === specId);
+    if (!spec) return;
+    setStatusMessage(`กำลังโหลดไฟล์ .BIN เดิม ${spec.ecmPartNumber}...`);
+    try {
+      const res = await fetchStockBinBytes(spec);
+      if (!res) return;
+      const auto = computeAutoOffsets(res.bytes, res.bytes.length, spec.checksumAlgorithm);
+      setSelectedAlgo(auto.detectedAlgo);
+      setIs32BitChecksum(auto.detectedAlgo === 'honda-sh705x-32bit');
+      setSelectedFileLabel(res.fileName);
+      setSelectedFileBytesLen(res.bytes.length);
+      setStartOffsetHex(auto.startHex);
+      setChecksumOffsetHex(auto.checksumHex);
+      onAttachBinToActive(res.fileName, res.bytes);
+      setStatusMessage(
+        `โหลดไฟล์ .BIN เดิม ${res.fileName} (${(res.bytes.length / 1024).toFixed(0)} KB) — Start 0x${auto.startHex} · CS 0x${auto.checksumHex}`
+      );
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'ไม่สามารถโหลดไฟล์ .BIN เดิมได้');
+    }
   };
 
   const handleConnectInterface = () => {
@@ -364,11 +408,11 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
   ];
 
   return (
-    <div className="h-full w-full grid grid-cols-12 gap-3 p-3 overflow-hidden">
+    <div className="h-full w-full grid grid-cols-12 gap-2 p-2 overflow-hidden">
       {/* Left 6 Columns: Flasher Interface + Checksum Analyzer */}
-      <section className="col-span-6 flex flex-col gap-3 min-h-0 overflow-y-auto">
+      <section className="col-span-6 flex flex-col gap-2 min-h-0 overflow-y-auto">
         {/* Card 1 (Focused Element): ECU Flasher Interface / Mode / File / Offsets / Progress */}
-        <div className="bg-[#11151E] border border-[#242B3B] rounded-lg p-3 shrink-0 flex flex-col gap-2.5">
+        <div className="bg-[#11151E] border border-[#242B3B] rounded-lg p-2.5 shrink-0 flex flex-col gap-2">
           {/* Top Row: Interface (Left) & Mode (Right) */}
           <div className="grid grid-cols-12 gap-2.5 items-stretch">
             {/* Interface Group Box */}
@@ -576,6 +620,26 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
               </button>
             </div>
 
+            {/* Built-in Factory OEM .BIN Quick Selector */}
+            <div className="flex items-center gap-1.5">
+              <select
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) void handleSelectBuiltInStockBin(e.target.value);
+                }}
+                className="w-full h-7 px-2 bg-[#080A10] border border-[#2A3347] rounded text-[11px] font-mono-tabular text-emerald-300 focus:outline-none focus:border-emerald-500 cursor-pointer"
+              >
+                <option value="">
+                  คลัง .BIN เดิมในโปรแกรม ({HONDA_STOCK_BIN_PRESETS.length} รุ่น) — คลิกเลือกไฟล์แท้เพื่อเช็คซัมหรือ Flash กลับเดิม...
+                </option>
+                {HONDA_STOCK_BIN_PRESETS.map((spec) => (
+                  <option key={spec.id} value={spec.id}>
+                    {spec.ecmPartNumber} · {(spec.flashSizeBytes / 1024).toFixed(0)} KB — {spec.modelName}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {/* Start Offset, Checksum Offset, 32bit Checksum, Fix Checksum & Execute Button */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
@@ -674,25 +738,20 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
         </div>
 
         {/* Card 2: Checksum Analyzer & Verification Table */}
-        <div className="bg-[#11151E] border border-[#242B3B] rounded-lg p-3 flex-1 flex flex-col min-h-0">
-          <div className="flex items-center justify-between gap-2 mb-2">
-            <div>
-              <h2 className="text-xs font-bold text-white flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                ตรวจสอบและคำนวณ Checksum อัตโนมัติ
-              </h2>
-              <p className="text-[11px] text-slate-400">
-                ปรับแก้ค่า Checksum ในไฟล์ .bin อัตโนมัติทุกครั้งก่อนส่งออกหรืออัดลงกล่อง ECU
-              </p>
-            </div>
+        <div className="bg-[#11151E] border border-[#242B3B] rounded-lg p-2.5 flex-1 flex flex-col min-h-0">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <h2 className="text-xs font-bold text-white flex items-center gap-1.5 truncate">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="truncate">ตรวจสอบ & คำนวณ Checksum</span>
+            </h2>
             {allChecksumsValid ? (
-              <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1 shrink-0">
-                <CheckCircle2 className="w-4 h-4" />
+              <span className="text-[11px] font-semibold text-emerald-400 flex items-center gap-1 shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5" />
                 Checksum ถูกต้อง
               </span>
             ) : (
-              <span className="text-xs font-semibold text-amber-400 flex items-center gap-1 shrink-0">
-                <AlertCircle className="w-4 h-4" />
+              <span className="text-[11px] font-semibold text-amber-400 flex items-center gap-1 shrink-0">
+                <AlertCircle className="w-3.5 h-3.5" />
                 ต้องคำนวณใหม่
               </span>
             )}
@@ -762,12 +821,7 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
                 </thead>
                 <tbody>
                   {checksumBlocks.map((b) => {
-                    const bits =
-                      b.algorithm === 'honda-sh705x-32bit'
-                        ? 32
-                        : b.algorithm === 'keihin-8bit-twos'
-                        ? 8
-                        : 16;
+                    const bits = getChecksumBitWidth(b.algorithm);
                     return (
                       <tr key={b.id} className="border-b border-[#19202E] last:border-none">
                         <td className="px-2.5 py-1.5 text-slate-200">{b.title}</td>
@@ -802,17 +856,17 @@ export const FlasherChecksumView: React.FC<FlasherChecksumViewProps> = ({
 
       {/* Right 6 Columns: Raw K-Line Packet & Hex Frame Terminal */}
       <section className="col-span-6 bg-[#11151E] border border-[#242B3B] rounded-lg flex flex-col min-h-0 overflow-hidden">
-        <div className="px-3 py-2 border-b border-[#242B3B] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-amber-400" />
-            <h2 className="text-xs font-bold text-white">
-              K-Line Protocol Frame Log (10,400 bps ISO 9141-2)
+        <div className="px-2.5 py-1.5 border-b border-[#242B3B] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Terminal className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <h2 className="text-xs font-bold text-white truncate">
+              K-Line Protocol Frame Log (10,400 bps)
             </h2>
           </div>
           <button
             type="button"
             onClick={onClearLogs}
-            className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+            className="text-[11px] text-slate-400 hover:text-white cursor-pointer shrink-0"
           >
             ล้าง Log
           </button>

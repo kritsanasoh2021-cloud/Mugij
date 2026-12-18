@@ -20,6 +20,36 @@ function normalizeEquationVar(equation: string, varId?: string | null): string {
   return eq;
 }
 
+/**
+ * TunerPro on Thai Windows frequently writes Windows-874 bytes (0xA1..0xFB)
+ * as numeric XML entities (e.g. &#180;&#216;...) or Latin-1 code points.
+ * Convert back to clean Thai Unicode when Thai bytes are detected.
+ */
+export function decodeThaiXdfText(text: string): string {
+  if (!text) return '';
+  if (/[\u0E00-\u0E7F]/.test(text)) return text;
+  let hasHighCp874 = false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xa1 && code <= 0xfb) {
+      hasHighCp874 = true;
+      break;
+    }
+    if (code > 0xff) return text;
+  }
+  if (!hasHighCp874) return text;
+  try {
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) {
+      bytes[i] = text.charCodeAt(i) & 0xff;
+    }
+    const decoded = new TextDecoder('windows-874').decode(bytes);
+    return /[\u0E00-\u0E7F]/.test(decoded) ? decoded : text;
+  } catch {
+    return text;
+  }
+}
+
 function evaluateXdfEquationInternal(equation: string, rawX: number): number {
   const expr = (equation || 'X').trim().replace(/\s+/g, '');
   if (!expr || expr.toUpperCase() === 'X') return rawX;
@@ -326,6 +356,11 @@ function inferTableCategoryAndColor(title: string): {
 
 export function decodeXdfBuffer(bytes: Uint8Array): string {
   if (bytes.length >= 4) {
+    if (bytes[0] === 0x05 && bytes[1] === 0x22 && bytes[2] === 0x97) {
+      throw new Error(
+        'ไฟล์ .XDF นี้ถูกเข้ารหัส/ล็อกไฟล์เฉพาะสำหรับโปรแกรม TunerPro จึงไม่สามารถนำเข้าโดยตรงได้ กรุณาใช้ไฟล์ .XDF แบบ XML มาตรฐานที่ไม่ได้เข้ารหัส'
+      );
+    }
     if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
       throw new Error('ไฟล์นี้ถูกบีบอัดแบบ ZIP (PK) กรุณาแตกไฟล์ให้เป็นไฟล์ .xdf ก่อนนำเข้า');
     }
@@ -982,14 +1017,16 @@ export function parseXdfXml(xmlText: string): XdfDefinition {
   }
 
   const headerEl = doc.querySelector('XDFHEADER, xdfheader');
-  const title =
+  const title = decodeThaiXdfText(
     getDirectChildByTag(headerEl, 'deftitle')?.textContent?.trim() ||
-    headerEl?.querySelector('deftitle')?.textContent?.trim() ||
-    'Custom Honda XDF Definition';
-  const author =
+      headerEl?.querySelector('deftitle')?.textContent?.trim() ||
+      'Custom Honda XDF Definition'
+  );
+  const author = decodeThaiXdfText(
     getDirectChildByTag(headerEl, 'author')?.textContent?.trim() ||
-    headerEl?.querySelector('author')?.textContent?.trim() ||
-    'TunerPro User';
+      headerEl?.querySelector('author')?.textContent?.trim() ||
+      'TunerPro User'
+  );
   const formatEl = doc.querySelector('XDFFORMAT, xdfformat');
   const version = formatEl?.getAttribute('version') || '1.70';
 
@@ -1189,7 +1226,7 @@ export function parseXdfXml(xmlText: string): XdfDefinition {
       };
     }
 
-    const rawUnits = axisEl.querySelector('units')?.textContent?.trim() || '';
+    const rawUnits = decodeThaiXdfText(axisEl.querySelector('units')?.textContent?.trim() || '');
     const dpAttr = axisEl.querySelector('decimalpl')?.textContent;
     const hasDp = dpAttr !== null && dpAttr !== undefined && dpAttr.trim() !== '';
     const rawDp = parseDecimalInt(dpAttr, 0);
@@ -1307,10 +1344,12 @@ export function parseXdfXml(xmlText: string): XdfDefinition {
 
   // Parse Tables (<XDFTABLE>)
   tableElements.forEach((tableEl, idx) => {
-    const tTitle =
-      getDirectChildByTag(tableEl, 'title')?.textContent?.trim() || `Table ${idx + 1}`;
-    const tDesc =
-      getDirectChildByTag(tableEl, 'description')?.textContent?.trim() || '';
+    const tTitle = decodeThaiXdfText(
+      getDirectChildByTag(tableEl, 'title')?.textContent?.trim() || `Table ${idx + 1}`
+    );
+    const tDesc = decodeThaiXdfText(
+      getDirectChildByTag(tableEl, 'description')?.textContent?.trim() || ''
+    );
     const { category, colorScheme } = inferTableCategoryAndColor(tTitle);
 
     const axes = getDirectChildrenByTag(tableEl, 'XDFAXIS');
@@ -1350,7 +1389,7 @@ export function parseXdfXml(xmlText: string): XdfDefinition {
     const rowMajor = zFlags !== null ? (zFlags & 0x04) === 0 : true;
     const dpText = zAxisEl.querySelector('decimalpl')?.textContent;
     const decimalPlaces = dpText ? parseDecimalInt(dpText, defaultDecimalPl) : defaultDecimalPl;
-    const zUnits = zAxisEl.querySelector('units')?.textContent?.trim() || '';
+    const zUnits = decodeThaiXdfText(zAxisEl.querySelector('units')?.textContent?.trim() || '');
     const zMath = readMathMeta(zAxisEl).equation;
 
     const minLimitAttr = zAxisEl.querySelector('min')?.textContent;
@@ -1448,10 +1487,12 @@ export function parseXdfXml(xmlText: string): XdfDefinition {
 
   // Parse Constants (Rev Limiter, Idle RPM, Injector Scaling, etc.)
   constantElements.forEach((constEl, idx) => {
-    const cTitle =
-      getDirectChildByTag(constEl, 'title')?.textContent?.trim() || `Constant ${idx + 1}`;
-    const cDesc =
-      getDirectChildByTag(constEl, 'description')?.textContent?.trim() || '';
+    const cTitle = decodeThaiXdfText(
+      getDirectChildByTag(constEl, 'title')?.textContent?.trim() || `Constant ${idx + 1}`
+    );
+    const cDesc = decodeThaiXdfText(
+      getDirectChildByTag(constEl, 'description')?.textContent?.trim() || ''
+    );
     const embed = constEl.querySelector('EMBEDDEDDATA, embeddeddata');
     const cFlagsAttr = embed?.getAttribute('mmedtypeflags');
     const cFlags = cFlagsAttr !== null && cFlagsAttr !== undefined ? parseHexOrInt(cFlagsAttr, 0) : null;
@@ -1461,7 +1502,7 @@ export function parseXdfXml(xmlText: string): XdfDefinition {
     const cBits: 8 | 16 | 32 = cBitsRaw === 32 ? 32 : cBitsRaw === 16 ? 16 : 8;
     const dpText = constEl.querySelector('decimalpl')?.textContent;
     const decimalPlaces = dpText ? parseDecimalInt(dpText, 0) : 0;
-    const units = constEl.querySelector('units')?.textContent?.trim() || '';
+    const units = decodeThaiXdfText(constEl.querySelector('units')?.textContent?.trim() || '');
     const eq = readMathMeta(constEl).equation;
 
     const lower = cTitle.toLowerCase();
@@ -1494,10 +1535,12 @@ export function parseXdfXml(xmlText: string): XdfDefinition {
 
   // Parse Flags (O2 Sensor Disable, VTEC/VVA, Speed Cut, Side Stand)
   doc.querySelectorAll('XDFFLAG, xdfflag, XDFSWITCH, xdfswitch').forEach((flagEl, idx) => {
-    const fTitle =
-      getDirectChildByTag(flagEl, 'title')?.textContent?.trim() || `Flag ${idx + 1}`;
-    const fDesc =
-      getDirectChildByTag(flagEl, 'description')?.textContent?.trim() || '';
+    const fTitle = decodeThaiXdfText(
+      getDirectChildByTag(flagEl, 'title')?.textContent?.trim() || `Flag ${idx + 1}`
+    );
+    const fDesc = decodeThaiXdfText(
+      getDirectChildByTag(flagEl, 'description')?.textContent?.trim() || ''
+    );
     const embed = flagEl.querySelector('EMBEDDEDDATA, embeddeddata');
     const fAddress = parseHexOrInt(embed?.getAttribute('mmedaddress'), 0) + baseOffset;
     const mask = parseHexOrInt(flagEl.querySelector('mask')?.textContent, 1);
@@ -1518,15 +1561,19 @@ export function parseXdfXml(xmlText: string): XdfDefinition {
     });
   });
 
-  // Parse Patches (<XDFPATCH>) as toggleable flags on their first entry byte
+  // Parse Patches (<XDFPATCH>) with multi-byte patchdata/basedata support
   doc.querySelectorAll('XDFPATCH, xdfpatch').forEach((patchEl, idx) => {
-    const pTitle =
-      getDirectChildByTag(patchEl, 'title')?.textContent?.trim() || `Patch ${idx + 1}`;
-    const pDesc =
-      getDirectChildByTag(patchEl, 'description')?.textContent?.trim() || '';
+    const pTitle = decodeThaiXdfText(
+      getDirectChildByTag(patchEl, 'title')?.textContent?.trim() || `Patch ${idx + 1}`
+    );
+    const pDesc = decodeThaiXdfText(
+      getDirectChildByTag(patchEl, 'description')?.textContent?.trim() || ''
+    );
     const entry = patchEl.querySelector('XDFPATCHENTRY, xdfpatchentry');
     if (!entry) return;
     const pAddress = parseHexOrInt(entry.getAttribute('address'), 0) + baseOffset;
+    const patchDataHex = (entry.getAttribute('patchdata') || '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+    const baseDataHex = (entry.getAttribute('basedata') || '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
     flags.push({
       id: patchEl.getAttribute('uniqueid') || `patch-${idx}`,
       title: `[Patch] ${pTitle}`,
@@ -1534,6 +1581,8 @@ export function parseXdfXml(xmlText: string): XdfDefinition {
       category: 'สวิตช์และแฟลก (Flags)',
       address: pAddress,
       bitIndex: 0,
+      patchDataHex: patchDataHex.length >= 2 ? patchDataHex : undefined,
+      baseDataHex: baseDataHex.length >= 2 ? baseDataHex : undefined,
     });
   });
 
@@ -1542,14 +1591,21 @@ export function parseXdfXml(xmlText: string): XdfDefinition {
     const csTitle =
       getDirectChildByTag(csEl, 'title')?.textContent?.trim() || `Checksum Block ${idx + 1}`;
     const regionEl = csEl.querySelector('REGION, region');
-    const algoAttr = (regionEl?.getAttribute('algorithm') ||
-      csEl.getAttribute('algorithm') ||
-      'keihin-16bit-sum') as ChecksumAlgorithm;
     const startAddress = parseHexOrInt(regionEl?.getAttribute('startaddress'), 0) + baseOffset;
     const endAddress = parseHexOrInt(regionEl?.getAttribute('endaddress'), 0) + baseOffset;
     const storeAddress = parseHexOrInt(regionEl?.getAttribute('storeaddress'), 0) + baseOffset;
-    const storeBitsRaw = parseHexOrInt(regionEl?.getAttribute('datasizebits'), 16);
+    const explicitAlgo = regionEl?.getAttribute('algorithm') || csEl.getAttribute('algorithm');
+    const explicitBitsAttr = regionEl?.getAttribute('datasizebits');
+    const is48Or64M16c = endAddress === 0xbfff || endAddress === 0xffff || endAddress === 0xdfef;
+    const storeBitsRaw = parseHexOrInt(
+      explicitBitsAttr,
+      is48Or64M16c ? 8 : 16
+    );
     const storeSizeBits: 8 | 16 | 32 = storeBitsRaw === 32 ? 32 : storeBitsRaw === 8 ? 8 : 16;
+    const algoAttr = (explicitAlgo ||
+      (storeSizeBits === 8 || is48Or64M16c
+        ? 'keihin-8bit-twos'
+        : 'keihin-16bit-sum')) as ChecksumAlgorithm;
     const flagsVal = parseHexOrInt(regionEl?.getAttribute('calculationmethod'), 0);
 
     checksums.push({
@@ -1699,6 +1755,15 @@ export function writeConstantValue(
 
 export function readFlagState(bytes: Uint8Array, flag: XdfFlag): boolean {
   if (flag.address < 0 || flag.address >= bytes.length) return false;
+  if (flag.patchDataHex && flag.patchDataHex.length >= 2) {
+    const byteLen = Math.floor(flag.patchDataHex.length / 2);
+    if (flag.address + byteLen > bytes.length) return false;
+    for (let i = 0; i < byteLen; i++) {
+      const expected = parseInt(flag.patchDataHex.slice(i * 2, i * 2 + 2), 16);
+      if (bytes[flag.address + i] !== expected) return false;
+    }
+    return true;
+  }
   const bitSet = (bytes[flag.address] & (1 << flag.bitIndex)) !== 0;
   return flag.invert ? !bitSet : bitSet;
 }
@@ -1709,6 +1774,17 @@ export function writeFlagState(
   enabled: boolean
 ): void {
   if (flag.address < 0 || flag.address >= bytes.length) return;
+  const hexPayload = enabled ? flag.patchDataHex : flag.baseDataHex;
+  if (flag.patchDataHex && hexPayload && hexPayload.length >= 2) {
+    const byteLen = Math.floor(hexPayload.length / 2);
+    for (let i = 0; i < byteLen && flag.address + i < bytes.length; i++) {
+      const val = parseInt(hexPayload.slice(i * 2, i * 2 + 2), 16);
+      if (!Number.isNaN(val)) {
+        bytes[flag.address + i] = val & 0xff;
+      }
+    }
+    return;
+  }
   const effectiveBit = flag.invert ? !enabled : enabled;
   if (effectiveBit) {
     bytes[flag.address] |= 1 << flag.bitIndex;

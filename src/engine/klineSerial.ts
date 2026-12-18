@@ -373,6 +373,7 @@ export class HondaKlineEngine {
   private probeCounter = 0;
   private pollStep = 0;
   private gotTelemetryInSession = false;
+  private hasEcuIdInSession = false;
   private supportsTable20 = true;
   private supportsTableD1 = true;
   private lastO2Volt: number | null = null;
@@ -586,6 +587,7 @@ export class HondaKlineEngine {
       this.probeCounter = 0;
       this.pollStep = 0;
       this.gotTelemetryInSession = false;
+      this.hasEcuIdInSession = false;
       this.supportsTable20 = true;
       this.supportsTableD1 = true;
       this.lastO2Volt = null;
@@ -719,6 +721,7 @@ export class HondaKlineEngine {
       this.probeCounter = 0;
       this.pollStep = 0;
       this.gotTelemetryInSession = false;
+      this.hasEcuIdInSession = false;
       this.supportsTable20 = true;
       this.supportsTableD1 = true;
       this.lastO2Volt = null;
@@ -1243,10 +1246,16 @@ export class HondaKlineEngine {
       while (idPayload.length > 5 && idPayload[idPayload.length - 1] === 0x00) {
         idPayload.pop();
       }
-      const idHex = idPayload
-        .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
-        .join('');
-      this.callbacks.onEcuId?.(idHex);
+      while (idPayload.length > 5 && idPayload[0] === 0x00) {
+        idPayload.shift();
+      }
+      if (idPayload.some((b) => b !== 0)) {
+        const idHex = idPayload
+          .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
+          .join('');
+        this.hasEcuIdInSession = true;
+        this.callbacks.onEcuId?.(idHex);
+      }
     } else if (frame[2] === 0x74 || frame[2] === 0x73) {
       // DTC response: [02] [len] [74|73] [page] [status] [m1] [s1] [m2] [s2] [m3] [s3] [cs]
       const codes = new Set(frame[2] === 0x74 && frame[3] === 0x01 ? [] : this.simulatedDtc);
@@ -1296,7 +1305,9 @@ export class HondaKlineEngine {
         }
 
         let targetTable = this.activeTableId;
-        if (this.gotTelemetryInSession) {
+        if (!this.hasEcuIdInSession && this.probeCounter % 10 === 2 && this.probeCounter <= 80) {
+          targetTable = 0x00;
+        } else if (this.gotTelemetryInSession) {
           this.pollStep = (this.pollStep + 1) % 10;
           if (this.pollStep === 4 && this.supportsTable20) {
             targetTable = 0x20;
@@ -1556,6 +1567,7 @@ export class HondaKlineEngine {
     }
     const prevMode = this.mode;
     this.mode = 'disconnected';
+    this.hasEcuIdInSession = false;
     this.usbAbort = true;
 
     try {

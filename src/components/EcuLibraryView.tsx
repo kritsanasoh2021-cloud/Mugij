@@ -8,13 +8,20 @@ import {
   Lock,
   RotateCcw,
   Search,
-  Smartphone,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { HONDA_MODEL_PRESETS } from '../data/hondaPresets';
-import { PWAInstallHelpOverlay } from './PWAInstallHelpOverlay';
-import { detectHondaChecksumLayout } from '../engine/checksumEngine';
+import {
+  fetchStockBinBytes,
+  fetchStockXdfXml,
+  HONDA_MODEL_PRESETS,
+  HONDA_STOCK_BIN_PRESETS,
+  HONDA_STOCK_XDF_PRESETS,
+} from '../data/hondaPresets';
+import {
+  detectHondaChecksumLayout,
+  isChecksumRegionCompatible,
+} from '../engine/checksumEngine';
 import {
   decodeXdfBufferAsync,
   NO_BIN_PLACEHOLDER,
@@ -30,7 +37,7 @@ interface EcuLibraryViewProps {
   projects: EcuProject[];
   activeProjectId: string | null;
   onSelectProject: (projectId: string) => void;
-  onLoadPreset: (spec: HondaModelPresetSpec) => void;
+  onLoadPreset: (spec: HondaModelPresetSpec) => Promise<void> | void;
   onCreateCustomProject: (project: EcuProject) => void;
   onAttachXdfToActive: (xdfFileName: string, xmlText: string) => void;
   onAttachBinToActive: (binFileName: string, bytes: Uint8Array) => void;
@@ -41,11 +48,16 @@ interface EcuLibraryViewProps {
   onGoToTuning: () => void;
 }
 
-const CATEGORY_LABELS: { id: 'all' | MotorcycleCategory; label: string }[] = [
+const CATEGORY_LABELS: {
+  id: 'all' | 'stock-bin' | 'stock-xdf' | MotorcycleCategory;
+  label: string;
+}[] = [
   { id: 'all', label: 'ทุกรุ่น Honda' },
+  { id: 'stock-bin', label: `มี .BIN เดิมแท้ (${HONDA_STOCK_BIN_PRESETS.length})` },
+  { id: 'stock-xdf', label: `มี .XDF แท้ (${HONDA_STOCK_XDF_PRESETS.length})` },
   { id: 'scooter', label: 'ออโตเมติก (Forza / PCX / Click)' },
   { id: 'underbone', label: 'รถครอบครัว / มินิไบค์ (Wave / MSX)' },
-  { id: 'trail', label: 'วิบาก (CRF250L / CRF300L)' },
+  { id: 'trail', label: 'วิบาก (CRF)' },
   { id: 'sport', label: 'สปอร์ต / บิ๊กไบค์ (CBR / CB)' },
 ];
 
@@ -63,15 +75,18 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
   onExportXdf,
   onGoToTuning,
 }) => {
-  const [category, setCategory] = useState<'all' | MotorcycleCategory>('all');
+  const [category, setCategory] = useState<'all' | 'stock-bin' | 'stock-xdf' | MotorcycleCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [pendingBin, setPendingBin] = useState<{ name: string; bytes: Uint8Array } | null>(null);
   const [pendingXdf, setPendingXdf] = useState<{ name: string; xml: string } | null>(null);
+  const [selectedStockBinId, setSelectedStockBinId] = useState('');
+  const [loadingStockBinId, setLoadingStockBinId] = useState<string | null>(null);
+  const [loadingStockXdfId, setLoadingStockXdfId] = useState<string | null>(null);
+  const [loadingPresetId, setLoadingPresetId] = useState<string | null>(null);
   const [customModelName, setCustomModelName] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const [showPwaHelp, setShowPwaHelp] = useState(false);
 
   const binInputRef = useRef<HTMLInputElement>(null);
   const xdfInputRef = useRef<HTMLInputElement>(null);
@@ -80,7 +95,13 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
     const q = searchQuery.trim().toLowerCase();
     const qNorm = q.replace(/[-\s_]/g, '');
     return HONDA_MODEL_PRESETS.filter((p) => {
-      if (category !== 'all' && p.category !== category) return false;
+      if (category === 'stock-bin') {
+        if (!p.stockBinUrl) return false;
+      } else if (category === 'stock-xdf') {
+        if (!p.stockXdfUrl) return false;
+      } else if (category !== 'all' && p.category !== category) {
+        return false;
+      }
       if (!q) return true;
       const partNorm = p.ecmPartNumber.toLowerCase().replace(/[-\s_]/g, '');
       const famNorm = p.ecuFamily.toLowerCase().replace(/[-\s_]/g, '');
@@ -96,6 +117,103 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
       );
     });
   }, [category, searchQuery]);
+
+  const handleLoadBuiltInStockBin = async (spec: HondaModelPresetSpec) => {
+    if (!spec.stockBinUrl) return;
+    setUploadError(null);
+    setUploadNotice(null);
+    setLoadingStockBinId(spec.id);
+    try {
+      const res = await fetchStockBinBytes(spec);
+      if (!res) return;
+      setPendingBin({ name: res.fileName, bytes: res.bytes });
+      setSelectedStockBinId(spec.id);
+      if (!customModelName) {
+        setCustomModelName(spec.ecmPartNumber);
+      }
+      setUploadNotice(
+        `ดึงไฟล์ .BIN เดิมจากคลัง: ${res.fileName} (${(res.bytes.length / 1024).toFixed(0)} KB) — เลือก .XDF คู่กันหรือกด "นำ .BIN ใส่โปรเจกต์ปัจจุบัน" ได้เลย`
+      );
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'ไม่สามารถโหลดไฟล์ .BIN เดิมจากคลังได้');
+    } finally {
+      setLoadingStockBinId(null);
+    }
+  };
+
+  const handleDownloadBuiltInStockBin = async (spec: HondaModelPresetSpec) => {
+    if (!spec.stockBinUrl) return;
+    setUploadError(null);
+    try {
+      const res = await fetchStockBinBytes(spec);
+      if (!res) return;
+      const copy = new Uint8Array(res.bytes.byteLength);
+      copy.set(res.bytes);
+      const blob = new Blob([copy.buffer], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'ไม่สามารถดาวน์โหลดไฟล์ .BIN เดิมได้');
+    }
+  };
+
+  const handleLoadBuiltInStockXdf = async (spec: HondaModelPresetSpec) => {
+    if (!spec.stockXdfUrl) return;
+    setUploadError(null);
+    setUploadNotice(null);
+    setLoadingStockXdfId(spec.id);
+    try {
+      const res = await fetchStockXdfXml(spec);
+      if (!res) return;
+      const parsed = parseXdfXml(res.xml);
+      setPendingXdf({ name: res.fileName, xml: res.xml });
+      if (!customModelName) {
+        setCustomModelName(spec.ecmPartNumber);
+      }
+      setUploadNotice(
+        `ดึงไฟล์ .XDF แท้จากคลัง: ${res.fileName} (${parsed.tables.length} ตาราง · ${parsed.constants.length} ค่าคงที่ · ${parsed.flags.length} แฟลก)`
+      );
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'ไม่สามารถโหลดไฟล์ .XDF แท้จากคลังได้');
+    } finally {
+      setLoadingStockXdfId(null);
+    }
+  };
+
+  const handleDownloadBuiltInStockXdf = async (spec: HondaModelPresetSpec) => {
+    if (!spec.stockXdfUrl) return;
+    setUploadError(null);
+    try {
+      const res = await fetchStockXdfXml(spec);
+      if (!res) return;
+      const blob = new Blob([res.xml], { type: 'application/xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'ไม่สามารถดาวน์โหลดไฟล์ .XDF แท้ได้');
+    }
+  };
+
+  const handleLoadPresetClick = async (spec: HondaModelPresetSpec) => {
+    setUploadError(null);
+    setLoadingPresetId(spec.id);
+    try {
+      await onLoadPreset(spec);
+      onGoToTuning();
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'ไม่สามารถโหลดโปรเจกต์จากคลังได้');
+    } finally {
+      setLoadingPresetId(null);
+    }
+  };
 
   const handleBinFileSelected = async (file: File) => {
     setUploadError(null);
@@ -195,6 +313,17 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
     const xdfName = pendingXdf?.name || activeProj?.xdfFileName || 'custom.xdf';
     const binName = pendingBin?.name || NO_BIN_PLACEHOLDER;
 
+    const detectedCs = detectHondaChecksumLayout(romBytes);
+    const firstXdfCs = parsedXdf.checksums[0];
+    const xdfCsMatchesRom =
+      firstXdfCs !== undefined && isChecksumRegionCompatible(firstXdfCs, romBytes.length);
+    const normalizedXdf = xdfCsMatchesRom
+      ? parsedXdf
+      : {
+          ...parsedXdf,
+          checksums: [detectedCs.region],
+        };
+
     const newProj: EcuProject = {
       id: `custom-${Date.now()}`,
       name: customModelName.trim() || parsedXdf.title || xdfName,
@@ -207,15 +336,13 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
       baudRate: 10400,
       klineTableId: 0x17,
       flashSizeBytes: romBytes.length,
-      checksumAlgorithm:
-        parsedXdf.checksums[0]?.algorithm ||
-        detectHondaChecksumLayout(romBytes).region.algorithm,
+      checksumAlgorithm: xdfCsMatchesRom ? firstXdfCs.algorithm : detectedCs.region.algorithm,
       binFileName: binName,
       xdfFileName: xdfName,
       isBuiltInPreset: false,
       originalBytes: new Uint8Array(romBytes),
       workingBytes: new Uint8Array(romBytes),
-      xdf: parsedXdf,
+      xdf: normalizedXdf,
       updatedAt: Date.now(),
     };
     onCreateCustomProject(newProj);
@@ -230,51 +357,34 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
   };
 
   return (
-    <div className="h-full w-full grid grid-cols-12 gap-3 p-3 overflow-hidden">
+    <div className="h-full w-full grid grid-cols-12 gap-2 p-2 overflow-hidden">
       {/* Left 7 Columns: Built-in Honda Model Catalog */}
       <section className="col-span-7 bg-[#11151E] border border-[#242B3B] rounded-lg flex flex-col min-h-0 overflow-hidden">
-        <div className="p-3 border-b border-[#242B3B] flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div>
-            <h1 className="text-sm font-bold text-white">
-              ฐานข้อมูลรถจักรยานยนต์ Honda ทุกรุ่นในไทย ({filteredPresets.length}/{HONDA_MODEL_PRESETS.length} เบอร์กล่อง)
-            </h1>
-            <p className="text-[11px] text-slate-400">
-              ค้นหาตามชื่อรุ่น เบอร์กล่อง หรือ Cal ID (เช่น k58t81, 30400-K1ZF-T01, 0105050D01) แล้วโหลดเข้าจูนทันที
-            </p>
-          </div>
+        <div className="px-2.5 py-1.5 border-b border-[#242B3B] flex items-center justify-between gap-2 shrink-0">
+          <h1 className="text-xs font-bold text-white truncate">
+            ฐานข้อมูลรถ Honda ({filteredPresets.length}/{HONDA_MODEL_PRESETS.length} เบอร์กล่อง)
+          </h1>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowPwaHelp(true)}
-              className="h-8 px-2.5 rounded bg-[#171C28] hover:bg-[#1F2739] border border-[#2B354B] hover:border-emerald-500/50 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="ดูวิธีติดตั้งเป็นแอป (Add to Home Screen) บน Chrome และ iOS Safari"
-            >
-              <Smartphone className="w-3.5 h-3.5 shrink-0" />
-              <span>Install PWA</span>
-            </button>
-
-            <div className="relative w-56">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ค้นหารุ่น, เบอร์กล่อง, Cal ID..."
-                className="w-full h-8 pl-8 pr-2.5 bg-[#090B10] border border-[#2A3347] rounded text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
+          <div className="relative w-52 shrink-0">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ค้นหารุ่น, เบอร์กล่อง, Cal ID..."
+              className="w-full h-7 pl-7 pr-2 bg-[#090B10] border border-[#2A3347] rounded text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+            />
           </div>
         </div>
 
         {/* Category Segmented Filter */}
-        <div className="px-3 py-2 border-b border-[#1E2535] flex items-center gap-1.5 overflow-x-auto shrink-0">
+        <div className="px-2.5 py-1 border-b border-[#1E2535] flex items-center gap-1 overflow-x-auto shrink-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {CATEGORY_LABELS.map((cat) => (
             <button
               key={cat.id}
               type="button"
               onClick={() => setCategory(cat.id)}
-              className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 category === cat.id
                   ? 'bg-rose-600 text-white'
                   : 'bg-[#171C28] text-slate-300 hover:bg-[#1E2536]'
@@ -313,6 +423,18 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
                     <span>{spec.yearRange}</span>
                     <span aria-hidden="true">·</span>
                     <span>{(spec.flashSizeBytes / 1024).toFixed(0)} KB</span>
+                    {spec.stockBinUrl && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-emerald-400 font-semibold">.BIN เดิมแท้</span>
+                      </>
+                    )}
+                    {spec.stockXdfUrl && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-amber-300 font-semibold">.XDF แท้</span>
+                      </>
+                    )}
                   </div>
                   <div className="text-[10px] font-mono-tabular text-cyan-300/80 mt-0.5 truncate">
                     {spec.ecuFamily}
@@ -322,20 +444,66 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-[#1F2636] gap-2">
+                <div className="flex items-center justify-between pt-2 border-t border-[#1F2636] gap-1.5">
                   <span className="text-[10px] font-mono-tabular text-slate-400 truncate">
                     {spec.protocolLabel}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onLoadPreset(spec);
-                      onGoToTuning();
-                    }}
-                    className="px-2.5 py-1 rounded bg-[#1E2638] hover:bg-rose-600 text-slate-100 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {isLoaded ? 'เปิดหน้าจูน' : 'โหลดเข้าจูน'}
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                    {spec.stockBinUrl && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadBuiltInStockBin(spec)}
+                          title={`ดาวน์โหลดไฟล์ ${spec.ecmPartNumber}.bin เดิมแท้`}
+                          className="p-1.5 rounded bg-[#182030] hover:bg-[#232D44] text-emerald-400 transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loadingStockBinId === spec.id}
+                          onClick={() => void handleLoadBuiltInStockBin(spec)}
+                          title={`ดึงไฟล์ ${spec.ecmPartNumber}.bin เข้าช่องเตรียมจับคู่ XDF / Flash`}
+                          className="px-2 py-1 rounded bg-[#182030] hover:bg-emerald-700/70 text-emerald-300 hover:text-white text-[10.5px] font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                        >
+                          {loadingStockBinId === spec.id ? 'กำลังโหลด...' : 'ใช้ .BIN เดิม'}
+                        </button>
+                      </>
+                    )}
+                    {spec.stockXdfUrl && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadBuiltInStockXdf(spec)}
+                          title={`ดาวน์โหลดไฟล์ ${spec.ecmPartNumber}.xdf แท้`}
+                          className="p-1.5 rounded bg-[#182030] hover:bg-[#232D44] text-amber-300 transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loadingStockXdfId === spec.id}
+                          onClick={() => void handleLoadBuiltInStockXdf(spec)}
+                          title={`ดึงไฟล์ ${spec.ecmPartNumber}.xdf เข้าช่องเตรียมจับคู่ BIN`}
+                          className="px-2 py-1 rounded bg-[#182030] hover:bg-amber-700/70 text-amber-300 hover:text-white text-[10.5px] font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                        >
+                          {loadingStockXdfId === spec.id ? 'กำลังโหลด...' : 'ใช้ .XDF แท้'}
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      disabled={loadingPresetId === spec.id}
+                      onClick={() => void handleLoadPresetClick(spec)}
+                      className="px-2.5 py-1 rounded bg-[#1E2638] hover:bg-rose-600 text-slate-100 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {loadingPresetId === spec.id
+                        ? 'กำลังโหลด...'
+                        : isLoaded
+                        ? 'เปิดหน้าจูน'
+                        : 'โหลดเข้าจูน'}
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -344,7 +512,7 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
       </section>
 
       {/* Right 5 Columns: Custom BIN/XDF Importer & Saved IndexedDB Workspace */}
-      <section className="col-span-5 flex flex-col gap-3 min-h-0 overflow-hidden">
+      <section className="col-span-5 flex flex-col gap-2 min-h-0 overflow-hidden">
         {/* Upload Custom BIN + XDF Box */}
         <div
           onDragOver={(e) => {
@@ -367,16 +535,16 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
               }
             }
           }}
-          className={`bg-[#11151E] border rounded-lg p-3 shrink-0 transition-colors ${
+          className={`bg-[#11151E] border rounded-lg p-2.5 shrink-0 transition-colors ${
             isDraggingFile ? 'border-amber-400 bg-[#171D2B]' : 'border-[#242B3B]'
           }`}
         >
-          <div className="flex items-center justify-between mb-2">
+          <div className="flex items-center justify-between mb-1.5">
             <h2 className="text-xs font-bold text-white flex items-center gap-1.5">
-              <FolderPlus className="w-4 h-4 text-amber-400" />
-              เพิ่มไฟล์ .BIN และ .XDF ของคุณเอง
+              <FolderPlus className="w-3.5 h-3.5 text-amber-400" />
+              เพิ่มไฟล์ .BIN / .XDF
             </h2>
-            <span className="text-[11px] text-slate-400">ลากวางไฟล์ได้ · บันทึกลงเครื่อง</span>
+            <span className="text-[10.5px] text-slate-400">ลากวางไฟล์ได้</span>
           </div>
 
           <div className="grid grid-cols-2 gap-2 mb-2.5">
@@ -431,6 +599,28 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
                 </div>
               </button>
             </div>
+          </div>
+
+          <div className="mb-2">
+            <select
+              value={selectedStockBinId}
+              onChange={(e) => {
+                const id = e.target.value;
+                setSelectedStockBinId(id);
+                const spec = HONDA_STOCK_BIN_PRESETS.find((s) => s.id === id);
+                if (spec) void handleLoadBuiltInStockBin(spec);
+              }}
+              className="w-full h-7 px-2 bg-[#090B10] border border-[#2A3347] rounded text-[11px] font-mono-tabular text-emerald-300 focus:outline-none focus:border-emerald-500 cursor-pointer"
+            >
+              <option value="">
+                หรือเลือก .BIN เดิมในโปรแกรม ({HONDA_STOCK_BIN_PRESETS.length} รุ่น · ไฟล์แท้จากโรงงาน)...
+              </option>
+              {HONDA_STOCK_BIN_PRESETS.map((spec) => (
+                <option key={spec.id} value={spec.id}>
+                  {spec.ecmPartNumber} · {(spec.flashSizeBytes / 1024).toFixed(0)} KB — {spec.modelName}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="flex items-center gap-2">
@@ -491,12 +681,12 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
 
         {/* Saved Projects List (IndexedDB) */}
         <div className="flex-1 bg-[#11151E] border border-[#242B3B] rounded-lg flex flex-col min-h-0 overflow-hidden">
-          <div className="p-3 border-b border-[#242B3B] flex items-center justify-between shrink-0">
+          <div className="px-2.5 py-1.5 border-b border-[#242B3B] flex items-center justify-between shrink-0">
             <h2 className="text-xs font-bold text-white flex items-center gap-1.5">
-              <HardDrive className="w-4 h-4 text-cyan-400" />
-              โปรเจกต์ที่บันทึกในเครื่อง ({projects.length})
+              <HardDrive className="w-3.5 h-3.5 text-cyan-400" />
+              โปรเจกต์ในเครื่อง ({projects.length})
             </h2>
-            <span className="text-[11px] text-slate-400">คลิกเพื่อสลับไฟล์จูน</span>
+            <span className="text-[10.5px] text-slate-400">คลิกสลับไฟล์</span>
           </div>
 
           <div className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2">
@@ -584,11 +774,6 @@ export const EcuLibraryView: React.FC<EcuLibraryViewProps> = ({
           </div>
         </div>
       </section>
-
-      <PWAInstallHelpOverlay
-        isOpen={showPwaHelp}
-        onClose={() => setShowPwaHelp(false)}
-      />
     </div>
   );
 };

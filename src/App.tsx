@@ -1,14 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, X } from 'lucide-react';
-import { AutoTuneView } from './components/AutoTuneView';
 import { EcuLibraryView } from './components/EcuLibraryView';
 import { FlasherChecksumView } from './components/FlasherChecksumView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PwaUpdatePrompt } from './components/PwaUpdatePrompt';
 import { SmartGaugeDtcView } from './components/SmartGaugeDtcView';
 import { TopBar } from './components/TopBar';
 import { TuningWorkbenchView } from './components/TuningWorkbenchView';
-import { createProjectFromPreset, HONDA_MODEL_PRESETS } from './data/hondaPresets';
-import { detectHondaChecksumLayout, fixAllChecksums } from './engine/checksumEngine';
+import {
+  createProjectFromPreset,
+  createProjectFromSpecAsync,
+  HONDA_MODEL_PRESETS,
+} from './data/hondaPresets';
+import {
+  detectHondaChecksumLayout,
+  fixAllChecksums,
+  isChecksumRegionCompatible,
+} from './engine/checksumEngine';
 import {
   deleteProjectFromDb,
   getActiveProjectIdFromDb,
@@ -47,6 +55,9 @@ function upgradeBuiltInPresetIfNeeded(proj: EcuProject): EcuProject | null {
   const expectedCols = isTpsColsRpmRows ? spec.tpsAxis.length : spec.maxRpmAxis.length;
 
   const fuelTbl = proj.xdf.tables.find((t) => t.id === 'fuel-main-tps');
+  // Never overwrite genuine imported/embedded TunerPro .XDF presets with synthetic template tables
+  if (!fuelTbl || spec.stockXdfUrl || proj.xdf.tables.length >= 20) return null;
+
   const needsAxisOrientationUpgrade =
     !fuelTbl ||
     fuelTbl.xAxis.units !== expectedXUnits ||
@@ -340,11 +351,13 @@ export default function App() {
           setActiveProjectId(chosen);
         } else {
           // Seed Forza 350, PCX 160, and Wave 110i on first launch
+          const findPreset = (id: string, fallbackIdx: number) =>
+            HONDA_MODEL_PRESETS.find((s) => s.id === id) || HONDA_MODEL_PRESETS[fallbackIdx];
           const seedSpecs = [
-            HONDA_MODEL_PRESETS[0], // Forza 350
-            HONDA_MODEL_PRESETS[2], // PCX 160
-            HONDA_MODEL_PRESETS[8], // Wave 110i
-          ];
+            findPreset('forza-350-k1b-t02', 0),
+            findPreset('pcx-160-k1z-t12', 1),
+            findPreset('wave-110i-k58-t81', 2),
+          ].filter((s): s is HondaModelPresetSpec => Boolean(s));
           const seeded = seedSpecs.map((s) => createProjectFromPreset(s));
           for (const proj of seeded) {
             await saveProjectToDb(proj);
@@ -683,7 +696,7 @@ export default function App() {
     void setActiveProjectIdInDb(projectId);
   };
 
-  const handleLoadPreset = (spec: HondaModelPresetSpec) => {
+  const handleLoadPreset = async (spec: HondaModelPresetSpec) => {
     const existing = projects.find(
       (p) => p.isBuiltInPreset && p.ecmPartNumber === spec.ecmPartNumber
     );
@@ -700,7 +713,9 @@ export default function App() {
       handleSelectProject(existing.id);
       return;
     }
-    const created = createProjectFromPreset(spec);
+    const created = spec.stockXdfUrl
+      ? await createProjectFromSpecAsync(spec)
+      : createProjectFromPreset(spec);
     setProjects((prev) => [created, ...prev]);
     setActiveProjectId(created.id);
     setUndoStack([]);
@@ -719,10 +734,22 @@ export default function App() {
   const handleAttachXdfToActive = (xdfFileName: string, xmlText: string) => {
     if (!activeProject) return;
     const xdf = parseXdfXml(xmlText);
+    const detected = detectHondaChecksumLayout(activeProject.workingBytes);
+    const xdfCs = xdf.checksums[0];
+    const xdfCsMatchesRom =
+      xdfCs !== undefined &&
+      isChecksumRegionCompatible(xdfCs, activeProject.workingBytes.length);
+    const normalizedXdf = xdfCsMatchesRom
+      ? xdf
+      : {
+          ...xdf,
+          checksums: [detected.region],
+        };
     const updated: EcuProject = {
       ...activeProject,
       xdfFileName,
-      xdf,
+      xdf: normalizedXdf,
+      checksumAlgorithm: xdfCsMatchesRom ? xdfCs.algorithm : detected.region.algorithm,
       isBuiltInPreset: false,
       updatedAt: Date.now(),
     };
@@ -733,13 +760,22 @@ export default function App() {
   const handleAttachBinToActive = (binFileName: string, bytes: Uint8Array) => {
     if (!activeProject) return;
     const detected = detectHondaChecksumLayout(bytes);
-    const nextAlgo =
-      activeProject.xdf.checksums[0]?.algorithm || detected.region.algorithm;
+    const existingCs = activeProject.xdf.checksums[0];
+    const csMatchesRom =
+      existingCs !== undefined && isChecksumRegionCompatible(existingCs, bytes.length);
+    const nextAlgo = csMatchesRom ? existingCs.algorithm : detected.region.algorithm;
+    const nextXdf = csMatchesRom
+      ? activeProject.xdf
+      : {
+          ...activeProject.xdf,
+          checksums: [detected.region],
+        };
     const updated: EcuProject = {
       ...activeProject,
       binFileName,
       flashSizeBytes: bytes.length,
       checksumAlgorithm: nextAlgo,
+      xdf: nextXdf,
       isBuiltInPreset: false,
       originalBytes: new Uint8Array(bytes),
       workingBytes: new Uint8Array(bytes),
@@ -858,6 +894,7 @@ export default function App() {
       void requestAppFullscreen();
     }
     setConnectionAlert(null);
+    setEcuIdHex(null);
     setSessionTelemetryLog([]);
     const res = await klineRef.current.connectKline(
       mode,
@@ -883,6 +920,7 @@ export default function App() {
   const handleStartBenchSim = () => {
     if (!klineRef.current) return;
     setConnectionAlert(null);
+    setEcuIdHex(null);
     setSessionTelemetryLog([]);
     const calIdMatch =
       activeProject?.ecuFamily.match(/\b0[0-9A-F]{9}\b/i) ||
@@ -932,6 +970,9 @@ export default function App() {
       HONDA_MODEL_PRESETS[0];
     const template = createProjectFromPreset(baseSpec);
     const detectedRead = detectHondaChecksumLayout(dump);
+    const templateCs = template.xdf.checksums[0];
+    const templateCsMatches =
+      templateCs !== undefined && isChecksumRegionCompatible(templateCs, dump.length);
     const readProj: EcuProject = {
       ...template,
       id: `ecu-read-${Date.now()}`,
@@ -942,7 +983,13 @@ export default function App() {
         .slice(11, 19)
         .replace(/:/g, '')}.bin`,
       flashSizeBytes: dump.length,
-      checksumAlgorithm: detectedRead.region.algorithm,
+      checksumAlgorithm: templateCsMatches ? templateCs.algorithm : detectedRead.region.algorithm,
+      xdf: templateCsMatches
+        ? template.xdf
+        : {
+            ...template.xdf,
+            checksums: [detectedRead.region],
+          },
       isBuiltInPreset: false,
       originalBytes: new Uint8Array(dump),
       workingBytes: new Uint8Array(dump),
@@ -1058,10 +1105,12 @@ export default function App() {
           <TuningWorkbenchView
             project={activeProject}
             telemetry={telemetry}
+            connectionMode={connectionMode}
             sessionTelemetryLog={sessionTelemetryLog}
             onClearSessionTelemetry={() => setSessionTelemetryLog([])}
             onUpdateTableCells={handleUpdateTableCells}
             onUpdateTargetAfrMap={handleUpdateTargetAfrMap}
+            onUpdateTargetAfrCell={handleUpdateTargetAfrCell}
             onUpdateStoichAfr={handleUpdateStoichAfr}
             onUpdateConstant={handleUpdateConstant}
             onToggleFlag={handleToggleFlag}
@@ -1069,16 +1118,6 @@ export default function App() {
             canUndo={undoStack.length > 0}
             onExportBin={() => handleExportBin(activeProject)}
             onGoToLibrary={() => setActiveTab('library')}
-          />
-        )}
-
-        {activeTab === 'autotune' && (
-          <AutoTuneView
-            project={activeProject}
-            telemetry={telemetry}
-            connectionMode={connectionMode}
-            onApplyFuelCorrections={handleUpdateTableCells}
-            onUpdateTargetAfrCell={handleUpdateTargetAfrCell}
             onStartBenchSim={handleStartBenchSim}
             onConnectWebSerial={() => handleConnectWebSerial('auto')}
           />
@@ -1121,6 +1160,7 @@ export default function App() {
         )}
         </div>
         <OfflineIndicator />
+        <PwaUpdatePrompt />
       </div>
     </div>
   );

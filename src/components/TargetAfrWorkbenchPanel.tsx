@@ -9,7 +9,6 @@ import {
   LineChart,
   Link2,
   Link2Off,
-  Maximize2,
   Minus,
   Plus,
   RotateCcw,
@@ -825,186 +824,280 @@ export const TargetAfrWorkbenchPanel: React.FC<TargetAfrWorkbenchPanelProps> = (
   const isDenseGrid = dispXLabels.length > 14 || dispYLabels.length > 14;
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
-      {/* Target Lambda/AFR Control & Correlation Strip */}
-      <div className="bg-[#11151E] border border-[#242B3B] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
-        {/* Left: Unit Toggle (AFR / Lambda), Fuel Stoich Ref, Auto-Correlate Fuel Link */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 bg-[#090B10] p-0.5 rounded border border-[#242B3B]">
-            <button
-              type="button"
-              onClick={() => handleToggleUnit('afr')}
-              className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
-                unit === 'afr' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              AFR
-            </button>
-            <button
-              type="button"
-              onClick={() => handleToggleUnit('lambda')}
-              className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
-                unit === 'lambda'
-                  ? 'bg-emerald-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              Lambda (λ)
-            </button>
-          </div>
-
-          <select
-            value={stoich}
-            onChange={(e) => onUpdateStoichAfr(parseFloat(e.target.value))}
-            className="h-7 px-2 bg-[#090B10] border border-[#2A3347] rounded text-[11px] font-mono-tabular text-slate-200 focus:outline-none focus:border-cyan-500"
-            title="เลือกค่า Stoich ของเชื้อเพลิงสำหรับคำนวณ Lambda ↔ AFR"
-          >
-            {STOICH_PRESETS.map((s) => (
-              <option key={s.value} value={s.value}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-
+    <div className="flex-1 min-h-0 flex flex-col gap-1.5 overflow-hidden">
+      {/* Row 1: Unified Target Lambda/AFR Control, Touch Selection, Batch Math & View Switcher */}
+      <div className="bg-[#11151E] border border-[#242B3B] rounded-lg px-2 py-1 flex items-center gap-1 overflow-x-auto whitespace-nowrap shrink-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="flex items-center gap-0.5 bg-[#090B10] p-0.5 rounded border border-[#242B3B] shrink-0">
           <button
             type="button"
-            onClick={() => setAutoCorrelateFuel((v) => !v)}
-            className={`h-7 px-2.5 rounded text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer border transition-colors ${
-              autoCorrelateFuel
-                ? 'bg-emerald-600/20 border-emerald-500/60 text-emerald-300'
-                : 'bg-[#171C28] border-[#2C364C] text-slate-400 hover:text-white'
+            onClick={() => handleToggleUnit('afr')}
+            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer ${
+              unit === 'afr' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:text-white'
             }`}
-            title="เมื่อปรับค่า Target AFR/Lambda ระบบจะปรับสัดส่วนตารางน้ำมันหลักให้อัตโนมัติ"
           >
-            {autoCorrelateFuel ? (
-              <Link2 className="w-3.5 h-3.5" />
-            ) : (
-              <Link2Off className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {autoCorrelateFuel
-                ? 'เชื่อมตารางน้ำมันอัตโนมัติ (ON)'
-                : 'เชื่อมตารางน้ำมันอัตโนมัติ (OFF)'}
-            </span>
+            AFR
           </button>
-
-          {fuelTable && (
-            <button
-              type="button"
-              onClick={() => onJumpToFuelTable(fuelTable.id)}
-              className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] text-rose-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              title="เปิดดูตารางจ่ายน้ำมันหลัก (Fuel Table) ที่เชื่อมโยงอยู่"
-            >
-              <Flame className="w-3 h-3" />
-              <span>เปิดตารางน้ำมัน ({fuelTable.rows}×{fuelTable.cols})</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => handleToggleUnit('lambda')}
+            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer ${
+              unit === 'lambda'
+                ? 'bg-emerald-600 text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            λ
+          </button>
         </div>
 
-        {/* Right: RPM/TPS Quick Regions + Batch Edit + View Switcher */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Batch Math */}
-          <div className="flex items-center gap-1">
-            <input
-              type="number"
-              step={unit === 'afr' ? '0.1' : '0.01'}
-              value={batchInput}
-              onChange={(e) => setBatchInput(e.target.value)}
-              className="w-16 h-7 px-1.5 bg-[#090B10] border border-[#2A3347] rounded text-xs font-mono-tabular text-white text-center focus:outline-none focus:border-cyan-500"
-            />
-            <button
-              type="button"
-              onClick={() => applyBatchToSelected('add')}
-              className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-xs text-slate-200 flex items-center cursor-pointer"
-              title="เพิ่มค่า AFR/λ (บางลง)"
-            >
-              <Plus className="w-3.5 h-3.5 text-amber-400" />
-            </button>
-            <button
-              type="button"
-              onClick={() => applyBatchToSelected('sub')}
-              className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-xs text-slate-200 flex items-center cursor-pointer"
-              title="ลดค่า AFR/λ (หนาขึ้น)"
-            >
-              <Minus className="w-3.5 h-3.5 text-rose-400" />
-            </button>
-            <button
-              type="button"
-              onClick={() => applyBatchToSelected('set')}
-              className="h-7 px-2 rounded bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer"
-              title="ตั้งค่าเป้าหมายให้เซลล์/โซนที่เลือก"
-            >
-              <Equal className="w-3 h-3" />
-              <span>ตั้งเป้า</span>
-            </button>
-            <button
-              type="button"
-              onClick={applyInterpolate}
-              className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] text-cyan-300 flex items-center gap-1 cursor-pointer"
-              title="ไล่ค่า Target AFR/λ แบบเส้นตรงระหว่างมุมที่เลือก"
-            >
-              <ArrowLeftRight className="w-3 h-3" />
-              <span>ไล่ค่า</span>
-            </button>
-            <button
-              type="button"
-              onClick={revertSelectedToStock}
-              className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] text-slate-300 flex items-center cursor-pointer"
-              title="คืนค่า Target เดิมโรงงาน"
-            >
-              <RotateCcw className="w-3 h-3" />
-            </button>
-          </div>
+        <select
+          value={stoich}
+          onChange={(e) => onUpdateStoichAfr(parseFloat(e.target.value))}
+          className="h-7 px-1.5 bg-[#090B10] border border-[#2A3347] rounded text-[11px] font-mono-tabular text-slate-200 focus:outline-none focus:border-cyan-500 shrink-0"
+          title="เลือกค่า Stoich ของเชื้อเพลิงสำหรับคำนวณ Lambda ↔ AFR"
+        >
+          {STOICH_PRESETS.map((s) => (
+            <option key={s.value} value={s.value}>
+              {s.label}
+            </option>
+          ))}
+        </select>
 
-          {/* Single-Page View Switcher */}
-          <div className="flex items-center gap-1 bg-[#090B10] p-0.5 rounded border border-[#242B3B]">
+        <button
+          type="button"
+          onClick={() => setAutoCorrelateFuel((v) => !v)}
+          className={`h-7 px-2 rounded text-[11px] font-semibold flex items-center gap-1 cursor-pointer border transition-colors shrink-0 ${
+            autoCorrelateFuel
+              ? 'bg-emerald-600/20 border-emerald-500/60 text-emerald-300'
+              : 'bg-[#171C28] border-[#2C364C] text-slate-400 hover:text-white'
+          }`}
+          title="เมื่อปรับค่า Target AFR/Lambda ระบบจะปรับสัดส่วนตารางน้ำมันหลักให้อัตโนมัติ"
+        >
+          {autoCorrelateFuel ? (
+            <Link2 className="w-3 h-3" />
+          ) : (
+            <Link2Off className="w-3 h-3" />
+          )}
+          <span>{autoCorrelateFuel ? 'เชื่อมน้ำมัน ON' : 'เชื่อมน้ำมัน OFF'}</span>
+        </button>
+
+        {fuelTable && (
+          <button
+            type="button"
+            onClick={() => onJumpToFuelTable(fuelTable.id)}
+            className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] text-rose-300 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            title="เปิดดูตารางจ่ายน้ำมันหลัก (Fuel Table) ที่เชื่อมโยงอยู่"
+          >
+            <Flame className="w-3 h-3" />
+            <span>ตารางน้ำมัน</span>
+          </button>
+        )}
+
+        <div className="w-px h-4 bg-[#242B3B] shrink-0 mx-0.5" />
+
+        {/* View Switcher */}
+        <div className="flex items-center gap-0.5 bg-[#090B10] p-0.5 rounded border border-[#242B3B] shrink-0">
+          <button
+            type="button"
+            onClick={() => setSubView('table')}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+              subView === 'table'
+                ? 'bg-cyan-600 text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title="ตาราง 2D"
+          >
+            <Grid3X3 className="w-3 h-3" />
+            <span>2D</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubView('3d')}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+              subView === '3d'
+                ? 'bg-cyan-600 text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title="หน้า 3D เต็มหน้า"
+          >
+            <Box className="w-3 h-3" />
+            <span>3D</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubView('2d')}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+              subView === '2d'
+                ? 'bg-cyan-600 text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title="กราฟเส้น"
+          >
+            <LineChart className="w-3 h-3" />
+            <span>กราฟ</span>
+          </button>
+        </div>
+
+        {/* Merged Touch & Range Selection Controls */}
+        {subView === 'table' && (
+          <>
+            <div className="w-px h-4 bg-[#242B3B] shrink-0 mx-0.5" />
+            <div className="flex items-center gap-0.5 bg-[#090B10] p-0.5 rounded border border-[#242B3B] shrink-0">
+              <button
+                type="button"
+                onClick={() => setTouchMode('select')}
+                className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                  touchMode === 'select'
+                    ? 'bg-cyan-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+                title="แตะลากบนตารางเพื่อครอบเลือกหลายเซลล์"
+              >
+                ลาก
+              </button>
+              <button
+                type="button"
+                onClick={() => setTouchMode('scroll')}
+                className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                  touchMode === 'scroll'
+                    ? 'bg-cyan-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+                title="ใช้นิ้วเลื่อนดูตารางซ้าย-ขวา/ขึ้น-ลง"
+              >
+                เลื่อน
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => setSubView('table')}
-              className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
-                subView === 'table'
-                  ? 'bg-cyan-600 text-white'
-                  : 'text-slate-300 hover:text-white'
+              onClick={() => setRangeTapMode((v) => !v)}
+              className={`h-7 px-1.5 rounded border text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
+                rangeTapMode
+                  ? 'bg-amber-600/25 border-amber-500 text-amber-200'
+                  : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
               }`}
+              title="แตะเซลล์เริ่มต้น แล้วแตะอีกเซลล์เพื่อครอบสี่เหลี่ยมข้ามหน้าได้"
             >
-              <Grid3X3 className="w-3 h-3" />
-              <span>ตาราง 2D</span>
+              {rangeTapMode ? 'แตะปลายทาง...' : '2จุด'}
             </button>
+
             <button
               type="button"
-              onClick={() => setSubView('3d')}
-              className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
-                subView === '3d'
-                  ? 'bg-cyan-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
+              onClick={() => {
+                const rCount = dispAfrMatrix.length;
+                const cCount = dispAfrMatrix[0]?.length || 0;
+                if (rCount > 0 && cCount > 0) {
+                  const origin = { row: 0, col: 0 };
+                  anchorCellRef.current = origin;
+                  setAnchorCell(origin);
+                  selectRange(origin, { row: rCount - 1, col: cCount - 1 });
+                }
+              }}
+              className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#22293B] border border-[#2C364C] text-slate-300 text-[11px] font-medium cursor-pointer shrink-0"
+              title="ครอบเลือกทุกเซลล์ในตาราง"
             >
-              <Box className="w-3 h-3" />
-              <span>หน้า 3D เต็มหน้า</span>
-              <Maximize2 className="w-2.5 h-2.5 opacity-80" />
+              ทั้งหมด
             </button>
-            <button
-              type="button"
-              onClick={() => setSubView('2d')}
-              className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
-                subView === '2d'
-                  ? 'bg-cyan-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <LineChart className="w-3 h-3" />
-              <span>กราฟเส้น</span>
-            </button>
-          </div>
+
+            {canTranspose && (
+              <button
+                type="button"
+                onClick={handleToggleTranspose}
+                className={`h-7 px-1.5 rounded border text-[11px] font-medium flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 ${
+                  isTransposed
+                    ? 'bg-cyan-600/25 border-cyan-500 text-cyan-200'
+                    : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
+                }`}
+                title="สลับแกนแนวตั้ง (Y) กับแนวนอน (X)"
+              >
+                <ArrowLeftRight className="w-3 h-3" />
+                <span>X↔Y</span>
+              </button>
+            )}
+
+            {selectedCells.length === 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const cell = selectedCells[0];
+                  const cur = dispDisplayMatrix[cell.row]?.[cell.col] ?? 13.5;
+                  setEditingCell(cell);
+                  setEditDraft(cur.toFixed(decimals));
+                }}
+                className="h-7 px-2 rounded bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-300 text-[11px] font-semibold cursor-pointer shrink-0"
+              >
+                แก้ค่า
+              </button>
+            )}
+          </>
+        )}
+
+        <div className="w-px h-4 bg-[#242B3B] shrink-0 mx-0.5" />
+
+        {/* Batch Math */}
+        <div className="flex items-center gap-1 shrink-0">
+          <input
+            type="number"
+            step={unit === 'afr' ? '0.1' : '0.01'}
+            value={batchInput}
+            onChange={(e) => setBatchInput(e.target.value)}
+            className="w-13 h-7 px-1 bg-[#090B10] border border-[#2A3347] rounded text-[11px] font-mono-tabular text-white text-center focus:outline-none focus:border-cyan-500"
+          />
+          <button
+            type="button"
+            onClick={() => applyBatchToSelected('add')}
+            className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#232B3D] text-xs text-slate-200 flex items-center cursor-pointer"
+            title="เพิ่มค่า AFR/λ (บางลง)"
+          >
+            <Plus className="w-3.5 h-3.5 text-amber-400" />
+          </button>
+          <button
+            type="button"
+            onClick={() => applyBatchToSelected('sub')}
+            className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#232B3D] text-xs text-slate-200 flex items-center cursor-pointer"
+            title="ลดค่า AFR/λ (หนาขึ้น)"
+          >
+            <Minus className="w-3.5 h-3.5 text-rose-400" />
+          </button>
+          <button
+            type="button"
+            onClick={() => applyBatchToSelected('set')}
+            className="h-7 px-2 rounded bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer"
+            title="ตั้งค่าเป้าหมายให้เซลล์/โซนที่เลือก"
+          >
+            <Equal className="w-3 h-3" />
+            <span>ตั้งเป้า</span>
+          </button>
+          <button
+            type="button"
+            onClick={applyInterpolate}
+            className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] text-cyan-300 flex items-center gap-1 cursor-pointer"
+            title="ไล่ค่า Target AFR/λ แบบเส้นตรงระหว่างมุมที่เลือก"
+          >
+            <ArrowLeftRight className="w-3 h-3" />
+            <span>ไล่ค่า</span>
+          </button>
+          <button
+            type="button"
+            onClick={revertSelectedToStock}
+            className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] text-slate-300 flex items-center cursor-pointer"
+            title="คืนค่า Target เดิมโรงงาน"
+          >
+            <RotateCcw className="w-3 h-3" />
+          </button>
+          <span className="text-[10.5px] font-mono-tabular text-slate-400 px-1 shrink-0">
+            เลือก {selectedCells.length}
+          </span>
         </div>
       </div>
 
-      {/* RPM / TPS Region Selector & Curve Presets Bar */}
-      <div className="bg-[#0D1018] border border-[#202737] rounded-lg px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-slate-400 font-semibold flex items-center gap-1 mr-1">
-            <Target className="w-3.5 h-3.5 text-emerald-400" />
-            เลือกโซน RPM/TPS:
+      {/* Row 2: Compact Single-Line RPM / TPS Region Selector & Presets */}
+      <div className="bg-[#0D1018] border border-[#202737] rounded-lg px-2 py-1 flex items-center justify-between gap-2 overflow-x-auto whitespace-nowrap shrink-0 text-[11px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="flex items-center gap-1 shrink-0">
+          <span className="text-slate-400 font-semibold flex items-center gap-1 mr-0.5">
+            <Target className="w-3 h-3 text-emerald-400" />
+            โซน:
           </span>
           <button
             type="button"
@@ -1015,7 +1108,7 @@ export const TargetAfrWorkbenchPanel: React.FC<TargetAfrWorkbenchPanelProps> = (
                 : 'bg-[#141925] border-[#263044] text-slate-300 hover:text-white'
             }`}
           >
-            เดินเบา/รอบต่ำ (14.2)
+            เดินเบา (14.2)
           </button>
           <button
             type="button"
@@ -1026,7 +1119,7 @@ export const TargetAfrWorkbenchPanel: React.FC<TargetAfrWorkbenchPanelProps> = (
                 : 'bg-[#141925] border-[#263044] text-slate-300 hover:text-white'
             }`}
           >
-            ครูซประหยัด (14.5)
+            ครูซ (14.5)
           </button>
           <button
             type="button"
@@ -1037,7 +1130,7 @@ export const TargetAfrWorkbenchPanel: React.FC<TargetAfrWorkbenchPanelProps> = (
                 : 'bg-[#141925] border-[#263044] text-slate-300 hover:text-white'
             }`}
           >
-            กลางคันเร่ง (13.4)
+            กลาง (13.4)
           </button>
           <button
             type="button"
@@ -1048,25 +1141,25 @@ export const TargetAfrWorkbenchPanel: React.FC<TargetAfrWorkbenchPanelProps> = (
                 : 'bg-[#141925] border-[#263044] text-slate-300 hover:text-white'
             }`}
           >
-            WOT ซัดเต็ม (12.6)
+            WOT (12.6)
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-slate-400">สูตรทั้งตาราง:</span>
+        <div className="flex items-center gap-1 shrink-0">
+          <span className="text-slate-400">สูตร:</span>
           <button
             type="button"
             onClick={() => applyFullMapPreset('eco')}
             className="px-2 py-0.5 rounded bg-[#141925] hover:bg-[#1E2538] border border-[#263044] text-emerald-300 cursor-pointer"
           >
-            Street Eco
+            Eco
           </button>
           <button
             type="button"
             onClick={() => applyFullMapPreset('sport')}
             className="px-2 py-0.5 rounded bg-[#141925] hover:bg-[#1E2538] border border-[#263044] text-amber-300 cursor-pointer"
           >
-            Street Sport
+            Sport
           </button>
           <button
             type="button"
@@ -1082,104 +1175,6 @@ export const TargetAfrWorkbenchPanel: React.FC<TargetAfrWorkbenchPanelProps> = (
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {subView === 'table' && (
           <div className="w-full bg-[#11151E] border border-[#242B3B] rounded-lg flex flex-col min-w-0 overflow-hidden">
-            {/* Touch & Range Selection Helper Strip */}
-            <div className="px-2.5 py-1.5 bg-[#0D1018] border-b border-[#1E2535] flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <div className="flex items-center gap-0.5 bg-[#090B10] p-0.5 rounded border border-[#242B3B]">
-                  <button
-                    type="button"
-                    onClick={() => setTouchMode('select')}
-                    className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
-                      touchMode === 'select'
-                        ? 'bg-cyan-600 text-white'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                    title="แตะลากบนตารางเพื่อครอบเลือกหลายเซลล์"
-                  >
-                    ลากครอบเซลล์
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTouchMode('scroll')}
-                    className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
-                      touchMode === 'scroll'
-                        ? 'bg-cyan-600 text-white'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                    title="ใช้นิ้วเลื่อนดูตารางซ้าย-ขวา/ขึ้น-ลง"
-                  >
-                    เลื่อนดูตาราง
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setRangeTapMode((v) => !v)}
-                  className={`px-2 py-0.5 rounded border font-medium transition-colors cursor-pointer ${
-                    rangeTapMode
-                      ? 'bg-amber-600/25 border-amber-500 text-amber-200'
-                      : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
-                  }`}
-                  title="แตะเซลล์เริ่มต้น แล้วแตะอีกเซลล์เพื่อครอบสี่เหลี่ยมข้ามหน้าได้"
-                >
-                  {rangeTapMode ? 'แตะเซลล์ปลายทาง...' : 'แตะเลือกช่วง (2 จุด)'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const rCount = dispAfrMatrix.length;
-                    const cCount = dispAfrMatrix[0]?.length || 0;
-                    if (rCount > 0 && cCount > 0) {
-                      const origin = { row: 0, col: 0 };
-                      anchorCellRef.current = origin;
-                      setAnchorCell(origin);
-                      selectRange(origin, { row: rCount - 1, col: cCount - 1 });
-                    }
-                  }}
-                  className="px-2 py-0.5 rounded bg-[#171C28] hover:bg-[#22293B] border border-[#2C364C] text-slate-300 font-medium cursor-pointer"
-                  title="ครอบเลือกทุกเซลล์ในตาราง"
-                >
-                  ครอบทั้งหมด
-                </button>
-
-                {canTranspose && (
-                  <button
-                    type="button"
-                    onClick={handleToggleTranspose}
-                    className={`px-2 py-0.5 rounded border font-medium flex items-center gap-1 transition-colors cursor-pointer ${
-                      isTransposed
-                        ? 'bg-cyan-600/25 border-cyan-500 text-cyan-200'
-                        : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
-                    }`}
-                    title="สลับแกนแนวตั้ง (Y) กับแนวนอน (X)"
-                  >
-                    <ArrowLeftRight className="w-3 h-3" />
-                    <span>สลับแกน X↔Y</span>
-                  </button>
-                )}
-
-                {selectedCells.length === 1 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const cell = selectedCells[0];
-                      const cur = dispDisplayMatrix[cell.row]?.[cell.col] ?? 13.5;
-                      setEditingCell(cell);
-                      setEditDraft(cur.toFixed(decimals));
-                    }}
-                    className="px-2 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-300 font-semibold cursor-pointer"
-                  >
-                    แก้ค่าช่องนี้
-                  </button>
-                )}
-              </div>
-
-              <div className="text-[10.5px] font-mono-tabular text-slate-400">
-                แตะหัวแถว/คอลัมน์เพื่อครอบทั้งแถว · ดับเบิลแตะเซลล์เพื่อพิมพ์ค่า · เลือก {selectedCells.length} เซลล์
-              </div>
-            </div>
-
             <div
               style={{
                 touchAction: touchMode === 'select' && !rangeTapMode ? 'none' : 'pan-x pan-y',

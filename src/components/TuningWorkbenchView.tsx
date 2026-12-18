@@ -4,26 +4,19 @@ import {
   ArrowLeftRight,
   Box,
   ChevronDown,
-  ChevronRight,
   Download,
   Equal,
   Flame,
-  Folder,
-  FolderOpen,
   Grid3X3,
   Layers,
   LineChart,
   Lock,
-  Maximize2,
   Minus,
-  PanelLeftClose,
-  PanelLeftOpen,
   Percent,
   Plus,
   RotateCcw,
   Sliders,
   Sparkles,
-  Table2,
   Target,
   ToggleLeft,
   ToggleRight,
@@ -44,18 +37,21 @@ import {
   resolveTableAxisLabels,
 } from '../engine/xdfParser';
 import {
+  ConnectionMode,
   EcuProject,
   LiveTelemetryFrame,
   XdfConstant,
   XdfFlag,
   XdfTable,
 } from '../types/ecu';
+import { AutoTuneView } from './AutoTuneView';
 import { Map3DSurface, Visited3DAfrCell } from './Map3DSurface';
 import { TargetAfrWorkbenchPanel } from './TargetAfrWorkbenchPanel';
 
 interface TuningWorkbenchViewProps {
   project: EcuProject | null;
   telemetry: LiveTelemetryFrame | null;
+  connectionMode: ConnectionMode;
   sessionTelemetryLog: LiveTelemetryFrame[];
   onClearSessionTelemetry: () => void;
   onUpdateTableCells: (
@@ -66,6 +62,12 @@ interface TuningWorkbenchViewProps {
     updates: { row: number; col: number; targetAfr: number }[],
     correlateFuel: boolean
   ) => void;
+  onUpdateTargetAfrCell: (
+    afrTableId: string,
+    row: number,
+    col: number,
+    value: number
+  ) => void;
   onUpdateStoichAfr: (stoichAfr: number) => void;
   onUpdateConstant: (constantId: string, value: number) => void;
   onToggleFlag: (flagId: string, enabled: boolean) => void;
@@ -73,11 +75,14 @@ interface TuningWorkbenchViewProps {
   canUndo: boolean;
   onExportBin: () => void;
   onGoToLibrary: () => void;
+  onStartBenchSim: () => void;
+  onConnectWebSerial: () => void;
 }
 
 type TreeSelection =
   | { kind: 'table'; id: string }
   | { kind: 'target-afr' }
+  | { kind: 'autotune' }
   | { kind: 'constants' }
   | { kind: 'flags' };
 
@@ -115,10 +120,12 @@ const isEngineSpeedOrLoadAxis = (axisUnits: string): boolean => {
 export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
   project,
   telemetry,
+  connectionMode,
   sessionTelemetryLog,
   onClearSessionTelemetry,
   onUpdateTableCells,
   onUpdateTargetAfrMap,
+  onUpdateTargetAfrCell,
   onUpdateStoichAfr,
   onUpdateConstant,
   onToggleFlag,
@@ -126,6 +133,8 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
   canUndo,
   onExportBin,
   onGoToLibrary,
+  onStartBenchSim,
+  onConnectWebSerial,
 }) => {
   const getDefaultTableId = (proj: EcuProject | null) =>
     proj?.xdf.tables.find((t) => t.id === 'fuel-main-tps')?.id ||
@@ -142,10 +151,6 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
   const [showAfrOverlay, setShowAfrOverlay] = useState(true);
   const [visitHeatEmphasis, setVisitHeatEmphasis] = useState<'overlay' | 'pure-heat'>('overlay');
   const [transposeView, setTransposeView] = useState(false);
-  const [showParamTree, setShowParamTree] = useState(true);
-  const [treeFlagsOpen, setTreeFlagsOpen] = useState(true);
-  const [treeTablesOpen, setTreeTablesOpen] = useState(true);
-  const [treeScalarsOpen, setTreeScalarsOpen] = useState(false);
   const [paramMenuOpen, setParamMenuOpen] = useState(false);
   const paramMenuRef = useRef<HTMLDivElement>(null);
   const tbodyRef = useRef<HTMLTableSectionElement>(null);
@@ -780,6 +785,8 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
   const currentSelectionLabel =
     selection.kind === 'target-afr'
       ? 'Target Lambda / AFR Map (เชื่อมตารางน้ำมัน)'
+      : selection.kind === 'autotune'
+      ? 'Auto-Tune AFR อัตโนมัติ'
       : selection.kind === 'constants'
       ? 'ลิมิตรอบ / เดินเบา / หัวฉีด (Scalars)'
       : selection.kind === 'flags'
@@ -791,40 +798,32 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
   );
 
   return (
-    <div className="h-full w-full flex flex-col gap-2.5 p-3 overflow-hidden">
-      {/* Unified Top-Corner Parameter Selector + Batch & View Toolbar */}
-      <div className="bg-[#11151E] border border-[#242B3B] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 relative z-30">
-        {/* Top-Left Corner Parameter Tree Toggle & Quick Menu */}
-        <div className="flex items-center gap-2 min-w-0" ref={paramMenuRef}>
-          <button
-            type="button"
-            onClick={() => setShowParamTree((v) => !v)}
-            className={`h-7 px-2 rounded border text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-              showParamTree
-                ? 'bg-cyan-600/20 border-cyan-500/60 text-cyan-200'
-                : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
-            }`}
-            title={showParamTree ? 'ซ่อนแถบหัวข้อ Parameter Tree' : 'แสดงแถบหัวข้อ Parameter Tree'}
-          >
-            {showParamTree ? (
-              <PanelLeftClose className="w-3.5 h-3.5" />
-            ) : (
-              <PanelLeftOpen className="w-3.5 h-3.5" />
-            )}
-            <span>หัวข้อจูน</span>
-          </button>
-
+    <div className="h-full w-full flex flex-col gap-1.5 p-1.5 overflow-hidden">
+      {/* Unified Single-Row Parameter, View, Touch & Batch Toolbar */}
+      <div className="bg-[#11151E] border border-[#242B3B] rounded-lg px-2 py-1 flex items-center gap-1.5 shrink-0 relative z-30">
+        {/* Pinned Left: Unified Parameter Drawer Button, Quick Target λ/AFR & Compact Auto-Tune */}
+        <div className="flex items-center gap-1 shrink-0" ref={paramMenuRef}>
           <button
             type="button"
             onClick={() => setParamMenuOpen((v) => !v)}
-            className="h-7 px-2.5 rounded bg-[#171C28] hover:bg-[#22293B] border border-[#2C364C] text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className={`h-7 px-2 rounded border text-[11px] font-semibold text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 max-w-[215px] transition-colors ${
+              paramMenuOpen
+                ? 'bg-cyan-600/25 border-cyan-500/70'
+                : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C]'
+            }`}
             aria-expanded={paramMenuOpen}
-            title="เลือกตารางจูน ลิมิตรอบ หรือสวิตช์ Flag"
+            title={`เลือกหัวข้อจูน / ตาราง / ลิมิตรอบ / Flags (${project.xdf.tables.length} ตาราง) · ${currentSelectionLabel}`}
           >
-            <Layers className="w-3.5 h-3.5 text-cyan-400" />
-            <span>ตาราง & ค่าจูน ({project.xdf.tables.length})</span>
+            <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span className="truncate">{currentSelectionLabel}</span>
+            {selection.kind === 'table' && activeTable && (
+              <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
+                {dispWorkingMatrix.length}×{dispWorkingMatrix[0]?.length || activeTable.cols}
+                {activeTable.units ? `·${activeTable.units}` : ''}
+              </span>
+            )}
             <ChevronDown
-              className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+              className={`w-3 h-3 text-slate-400 shrink-0 transition-transform ${
                 paramMenuOpen ? 'rotate-180' : ''
               }`}
             />
@@ -833,7 +832,7 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
           <button
             type="button"
             onClick={() => selectTreeItem({ kind: 'target-afr' })}
-            className={`h-7 px-2.5 rounded text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 border transition-colors ${
+            className={`h-7 px-2 rounded text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 border transition-colors ${
               selection.kind === 'target-afr'
                 ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
                 : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-emerald-300'
@@ -841,29 +840,58 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
             title="เปิดหน้าปรับ Target Lambda / AFR ที่เชื่อมโยงกับตารางน้ำมันอัตโนมัติ"
           >
             <Target className="w-3.5 h-3.5" />
-            <span>Target λ/AFR</span>
+            <span>λ/AFR</span>
           </button>
 
-          <h1 className="text-xs font-bold text-white truncate">
-            {currentSelectionLabel}
-          </h1>
+          <button
+            type="button"
+            onClick={() => selectTreeItem({ kind: 'autotune' })}
+            className={`h-7 px-2 rounded text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 border transition-colors ${
+              selection.kind === 'autotune'
+                ? 'bg-rose-600/25 border-rose-500 text-rose-200'
+                : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-rose-300'
+            }`}
+            title="เปิด Auto-Tune AFR อัตโนมัติภายในหน้าตารางจูน"
+          >
+            <Flame className="w-3.5 h-3.5" />
+            <span>Auto-Tune</span>
+          </button>
 
-          {selection.kind === 'table' && activeTable && (
-            <span className="text-[11px] font-mono-tabular text-slate-400 shrink-0">
-              ({dispWorkingMatrix.length}×{dispWorkingMatrix[0]?.length || activeTable.cols} · {activeTable.units}) · เลือก{' '}
-              {selectedCells.length} เซลล์
-            </span>
-          )}
-
-          {/* Hidden-in-Top-Corner Parameter Tree Popover */}
+          {/* Auto-Closing Parameter Tree Drawer */}
           {paramMenuOpen && (
-            <div className="absolute top-11 left-0 w-80 max-h-[75vh] bg-[#11151E] border border-[#2C364C] rounded-lg shadow-2xl flex flex-col overflow-hidden z-50">
+            <div className="absolute top-9 left-0 w-80 max-h-[75vh] bg-[#11151E] border border-[#2C364C] rounded-lg shadow-2xl flex flex-col overflow-hidden z-50">
               <div className="p-2.5 border-b border-[#242B3B] shrink-0 bg-[#0D1018]">
-                <div className="text-xs font-bold text-white truncate">{project.modelName}</div>
+                <div className="text-xs font-bold text-white truncate flex items-center justify-between gap-2">
+                  <span className="truncate">{project.modelName}</span>
+                  {project.xdf.isReadOnly && (
+                    <span
+                      className="inline-flex items-center gap-0.5 text-[9.5px] font-medium text-amber-300 shrink-0"
+                      title={project.xdf.lockNote || 'XDF ล็อกแก้ไขโครงสร้าง (อ่านและจูน .BIN ได้ปกติ)'}
+                    >
+                      <Lock className="w-2.5 h-2.5" />
+                      Read-Only
+                    </span>
+                  )}
+                </div>
                 <div className="text-[11px] font-mono-tabular text-slate-400 truncate">
                   {project.ecmPartNumber} · {project.xdfFileName}
                 </div>
               </div>
+              {project.binFileName === NO_BIN_PLACEHOLDER && (
+                <div className="px-2.5 py-1.5 bg-cyan-950/35 border-b border-cyan-500/30 text-[10px] text-cyan-200 leading-snug flex items-center justify-between gap-1.5 shrink-0">
+                  <span>ยังไม่ได้นำเข้าไฟล์ .BIN</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setParamMenuOpen(false);
+                      onGoToLibrary();
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-cyan-600/30 hover:bg-cyan-600/50 text-cyan-100 font-semibold shrink-0 cursor-pointer"
+                  >
+                    ใส่ .BIN
+                  </button>
+                </div>
+              )}
 
               <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-3">
                 {/* Correlated Target Lambda / AFR Map */}
@@ -991,16 +1019,16 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
           )}
         </div>
 
-        {/* View Mode Switcher & Actions */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {/* Horizontally Scrollable Single-Line Controls (View Mode + Touch Selection + Batch Math) */}
+        <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {selection.kind === 'table' && activeTable && (
             <>
-              {/* Single-Page Full-Screen Mode Switcher: 2D Table | 3D Full Page | 2D Curve */}
-              <div className="flex items-center gap-1 bg-[#090B10] p-0.5 rounded border border-[#242B3B] shrink-0">
+              {/* View Switcher: 2D Table | 3D | 2D Curve */}
+              <div className="flex items-center gap-0.5 bg-[#090B10] p-0.5 rounded border border-[#242B3B] shrink-0">
                 <button
                   type="button"
                   onClick={() => setViewMode('table')}
-                  className={`px-2.5 py-1 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                     viewMode === 'table'
                       ? 'bg-cyan-600 text-white'
                       : 'text-slate-300 hover:text-white'
@@ -1008,12 +1036,12 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                   title="เปิดตาราง 2D เต็มหน้า"
                 >
                   <Grid3X3 className="w-3 h-3" />
-                  <span>ตาราง 2D</span>
+                  <span>2D</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setViewMode('3d')}
-                  className={`px-2.5 py-1 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                     viewMode === '3d'
                       ? 'bg-cyan-600 text-white'
                       : 'text-slate-300 hover:text-white'
@@ -1021,13 +1049,12 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                   title="เปิดหน้า 3D เต็มหน้า"
                 >
                   <Box className="w-3 h-3" />
-                  <span>หน้า 3D เต็มหน้า</span>
-                  <Maximize2 className="w-2.5 h-2.5 opacity-80" />
+                  <span>3D</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setViewMode('2d')}
-                  className={`px-2.5 py-1 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                     viewMode === '2d'
                       ? 'bg-cyan-600 text-white'
                       : 'text-slate-300 hover:text-white'
@@ -1035,9 +1062,107 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                   title="เปิดกราฟเส้น 2D เต็มหน้า"
                 >
                   <LineChart className="w-3 h-3" />
-                  <span>กราฟเส้น 2D</span>
+                  <span>กราฟ</span>
                 </button>
               </div>
+
+              {/* Merged Touch & Range Selection Controls (when viewing 2D Table) */}
+              {viewMode === 'table' && (
+                <>
+                  <div className="w-px h-4 bg-[#242B3B] shrink-0 mx-0.5" />
+                  <div className="flex items-center gap-0.5 bg-[#090B10] p-0.5 rounded border border-[#242B3B] shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setTouchMode('select')}
+                      className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                        touchMode === 'select'
+                          ? 'bg-cyan-600 text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                      title="แตะลากบนตารางเพื่อครอบเลือกหลายเซลล์"
+                    >
+                      ลาก
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTouchMode('scroll')}
+                      className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                        touchMode === 'scroll'
+                          ? 'bg-cyan-600 text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                      title="ใช้นิ้วเลื่อนดูตารางซ้าย-ขวา/ขึ้น-ลง"
+                    >
+                      เลื่อน
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setRangeTapMode((v) => !v)}
+                    className={`h-7 px-1.5 rounded border text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
+                      rangeTapMode
+                        ? 'bg-amber-600/25 border-amber-500 text-amber-200'
+                        : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
+                    }`}
+                    title="แตะเซลล์เริ่มต้น แล้วแตะอีกเซลล์เพื่อครอบสี่เหลี่ยมข้ามหน้าได้"
+                  >
+                    {rangeTapMode ? 'แตะปลายทาง...' : '2จุด'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rCount = dispWorkingMatrix.length;
+                      const cCount = dispWorkingMatrix[0]?.length || 0;
+                      if (rCount > 0 && cCount > 0) {
+                        const origin = { row: 0, col: 0 };
+                        anchorCellRef.current = origin;
+                        setAnchorCell(origin);
+                        selectRange(origin, { row: rCount - 1, col: cCount - 1 });
+                      }
+                    }}
+                    className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#22293B] border border-[#2C364C] text-slate-300 text-[11px] font-medium cursor-pointer shrink-0"
+                    title="ครอบเลือกทุกเซลล์ในตาราง (หรือแตะหัวแถว/คอลัมน์เพื่อเลือกทั้งแถว)"
+                  >
+                    ทั้งหมด
+                  </button>
+
+                  {canTranspose && (
+                    <button
+                      type="button"
+                      onClick={handleToggleTranspose}
+                      className={`h-7 px-1.5 rounded border text-[11px] font-medium flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 ${
+                        isTransposed
+                          ? 'bg-cyan-600/25 border-cyan-500 text-cyan-200'
+                          : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
+                      }`}
+                      title="สลับแกนแนวตั้ง (Y) กับแนวนอน (X) สำหรับตารางที่แกนสลับกัน"
+                    >
+                      <ArrowLeftRight className="w-3 h-3" />
+                      <span>X↔Y</span>
+                    </button>
+                  )}
+
+                  {selectedCells.length === 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cell = selectedCells[0];
+                        const cur = dispWorkingMatrix[cell.row]?.[cell.col] ?? 0;
+                        setEditingCell(cell);
+                        setEditDraft(cur.toFixed(activeTable.decimalPlaces));
+                      }}
+                      className="h-7 px-2 rounded bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-300 text-[11px] font-semibold cursor-pointer shrink-0"
+                      title="แก้ไขค่าในเซลล์ที่เลือก (หรือดับเบิลแตะที่เซลล์)"
+                    >
+                      แก้ค่า
+                    </button>
+                  )}
+                </>
+              )}
+
+              <div className="w-px h-4 bg-[#242B3B] shrink-0 mx-0.5" />
 
               {/* Batch Math Controls */}
               <div className="flex items-center gap-1 shrink-0">
@@ -1046,12 +1171,12 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                   step="any"
                   value={batchInput}
                   onChange={(e) => setBatchInput(e.target.value)}
-                  className="w-14 h-7 px-1.5 bg-[#090B10] border border-[#2A3347] rounded text-xs font-mono-tabular text-white text-center focus:outline-none focus:border-cyan-500"
+                  className="w-12 h-7 px-1 bg-[#090B10] border border-[#2A3347] rounded text-[11px] font-mono-tabular text-white text-center focus:outline-none focus:border-cyan-500"
                 />
                 <button
                   type="button"
                   onClick={() => applyBatchMath('add')}
-                  className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-xs text-slate-200 flex items-center cursor-pointer"
+                  className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#232B3D] text-xs text-slate-200 flex items-center cursor-pointer"
                   title="บวกเพิ่มค่าที่กรอก"
                 >
                   <Plus className="w-3.5 h-3.5 text-emerald-400" />
@@ -1059,7 +1184,7 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                 <button
                   type="button"
                   onClick={() => applyBatchMath('sub')}
-                  className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-xs text-slate-200 flex items-center cursor-pointer"
+                  className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#232B3D] text-xs text-slate-200 flex items-center cursor-pointer"
                   title="ลดลงตามค่าที่กรอก"
                 >
                   <Minus className="w-3.5 h-3.5 text-rose-400" />
@@ -1067,7 +1192,7 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                 <button
                   type="button"
                   onClick={() => applyBatchMath('pctUp')}
-                  className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] font-mono-tabular text-emerald-300 flex items-center gap-0.5 cursor-pointer"
+                  className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] font-mono-tabular text-emerald-300 flex items-center gap-0.5 cursor-pointer"
                   title="เพิ่มเป็น %"
                 >
                   +<Percent className="w-3 h-3" />
@@ -1075,7 +1200,7 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                 <button
                   type="button"
                   onClick={() => applyBatchMath('pctDown')}
-                  className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] font-mono-tabular text-rose-300 flex items-center gap-0.5 cursor-pointer"
+                  className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] font-mono-tabular text-rose-300 flex items-center gap-0.5 cursor-pointer"
                   title="ลดลงเป็น %"
                 >
                   -<Percent className="w-3 h-3" />
@@ -1083,7 +1208,7 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                 <button
                   type="button"
                   onClick={() => applyBatchMath('set')}
-                  className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-xs text-amber-300 flex items-center cursor-pointer"
+                  className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#232B3D] text-xs text-amber-300 flex items-center cursor-pointer"
                   title="กำหนดค่าเท่ากับที่กรอก"
                 >
                   <Equal className="w-3.5 h-3.5" />
@@ -1091,7 +1216,7 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                 <button
                   type="button"
                   onClick={applyInterpolate}
-                  className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] text-cyan-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] text-cyan-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   title="เฉลี่ยค่าไล่ระดับแบบเส้นตรงระหว่างมุมที่เลือก"
                 >
                   <ArrowLeftRight className="w-3 h-3" />
@@ -1100,7 +1225,7 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowDiff((v) => !v)}
-                  className={`h-7 px-2 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                  className={`h-7 px-1.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
                     showDiff
                       ? 'bg-amber-600/30 border border-amber-500/60 text-amber-200'
                       : 'bg-[#171C28] hover:bg-[#232B3D] text-slate-300'
@@ -1112,7 +1237,7 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowAfrOverlay((v) => !v)}
-                  className={`h-7 px-2 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  className={`h-7 px-1.5 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                     showAfrOverlay
                       ? 'bg-emerald-600/25 border border-emerald-500/60 text-emerald-200'
                       : 'bg-[#171C28] hover:bg-[#232B3D] text-slate-300'
@@ -1121,7 +1246,7 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                 >
                   <Activity className="w-3 h-3" />
                   <span>
-                    AFR ประวัติวิ่ง
+                    AFR
                     {afrHistoryOverlay.visitedCount > 0
                       ? ` (${afrHistoryOverlay.visitedCount})`
                       : ''}
@@ -1140,233 +1265,47 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
                 <button
                   type="button"
                   onClick={revertSelectedToStock}
-                  className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer"
+                  className="h-7 px-1.5 rounded bg-[#171C28] hover:bg-[#232B3D] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer"
                   title="คืนค่าเซลล์ที่เลือกกลับเป็นค่าเดิม"
                 >
                   <RotateCcw className="w-3 h-3" />
                 </button>
+                <span
+                  className="text-[10.5px] font-mono-tabular text-slate-400 px-1 shrink-0"
+                  title="จำนวนเซลล์ที่เลือกอยู่ (แตะหัวแถว/คอลัมน์เพื่อครอบทั้งแถว · ดับเบิลแตะเพื่อแก้ไข)"
+                >
+                  เลือก {selectedCells.length}
+                </span>
               </div>
             </>
           )}
+        </div>
 
-          {/* Global Undo & Export BIN always reachable in top-right */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={onUndo}
-              disabled={!canUndo}
-              className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#22293B] disabled:opacity-40 text-[11px] text-slate-200 flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
-              title="ย้อนกลับ 1 ขั้น"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-              <span>Undo</span>
-            </button>
-            <button
-              type="button"
-              onClick={onExportBin}
-              className="h-7 px-2.5 rounded bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>ส่งออก .BIN</span>
-            </button>
-          </div>
+        {/* Pinned Far-Right: Global Undo & Export BIN always visible */}
+        <div className="flex items-center gap-1 shrink-0 ml-auto">
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            className="h-7 px-2 rounded bg-[#171C28] hover:bg-[#22293B] disabled:opacity-40 text-[11px] text-slate-200 flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+            title="ย้อนกลับ 1 ขั้น"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            <span>Undo</span>
+          </button>
+          <button
+            type="button"
+            onClick={onExportBin}
+            className="h-7 px-2 rounded bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>.BIN</span>
+          </button>
         </div>
       </div>
 
-      {/* Full-Width Horizontal Tuning Content with TunerPro Parameter Tree */}
-      <main className="flex-1 min-h-0 flex flex-row gap-2.5 overflow-hidden">
-        {showParamTree && (
-          <aside className="w-64 shrink-0 bg-[#11151E] border border-[#242B3B] rounded-lg flex flex-col overflow-hidden">
-            <div className="px-2.5 py-2 border-b border-[#242B3B] bg-[#0D1018] flex items-center justify-between gap-2 shrink-0">
-              <div className="min-w-0">
-                <div className="text-[11px] font-bold text-white tracking-wide truncate flex items-center gap-1.5">
-                  <span>Parameter Tree</span>
-                  {project.xdf.isReadOnly && (
-                    <span
-                      className="inline-flex items-center gap-0.5 text-[9.5px] font-medium text-amber-300"
-                      title={project.xdf.lockNote || 'XDF ล็อกแก้ไขโครงสร้าง (อ่านและจูน .BIN ได้ปกติ)'}
-                    >
-                      <Lock className="w-2.5 h-2.5" />
-                      Read-Only
-                    </span>
-                  )}
-                </div>
-                <div className="text-[10px] font-mono-tabular text-cyan-400 truncate">
-                  {project.ecmPartNumber} · {project.xdfFileName}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowParamTree(false)}
-                className="p-1 rounded hover:bg-[#1A202E] text-slate-400 hover:text-white cursor-pointer shrink-0"
-                title="พับเก็บ Parameter Tree"
-              >
-                <PanelLeftClose className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            {project.xdf.isReadOnly && (
-              <div className="px-2.5 py-1.5 bg-amber-950/35 border-b border-amber-500/30 text-[10px] text-amber-200 leading-snug">
-                ไฟล์ XDF ติดล็อกแก้ไขโครงสร้าง — สามารถเปิดดูตารางและจูนไฟล์ .BIN ได้ปกติ
-              </div>
-            )}
-            {project.binFileName === NO_BIN_PLACEHOLDER && (
-              <div className="px-2.5 py-1.5 bg-cyan-950/35 border-b border-cyan-500/30 text-[10px] text-cyan-200 leading-snug flex items-center justify-between gap-1.5">
-                <span>ยังไม่ได้นำเข้าไฟล์ .BIN</span>
-                <button
-                  type="button"
-                  onClick={onGoToLibrary}
-                  className="px-1.5 py-0.5 rounded bg-cyan-600/30 hover:bg-cyan-600/50 text-cyan-100 font-semibold shrink-0 cursor-pointer"
-                >
-                  ใส่ .BIN
-                </button>
-              </div>
-            )}
-
-            <div className="flex-1 overflow-y-auto p-1.5 text-[11px] select-none space-y-1">
-              {/* Flags Folder */}
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setTreeFlagsOpen((v) => !v)}
-                  className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[#171C28] text-slate-200 font-semibold cursor-pointer text-left"
-                >
-                  {treeFlagsOpen ? (
-                    <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
-                  ) : (
-                    <ChevronRight className="w-3 h-3 text-slate-400 shrink-0" />
-                  )}
-                  {treeFlagsOpen ? (
-                    <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  ) : (
-                    <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  )}
-                  <span>Flags ({project.xdf.flags.length})</span>
-                </button>
-                {treeFlagsOpen && (
-                  <div className="ml-4 pl-1.5 border-l border-[#242B3B] mt-0.5 space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => selectTreeItem({ kind: 'flags' })}
-                      className={`w-full text-left px-2 py-1 rounded flex items-center gap-1.5 cursor-pointer transition-colors ${
-                        selection.kind === 'flags'
-                          ? 'bg-[#1D2538] text-white border border-cyan-500/50'
-                          : 'text-slate-300 hover:bg-[#171C28] border border-transparent'
-                      }`}
-                    >
-                      <ToggleRight className="w-3 h-3 text-emerald-400 shrink-0" />
-                      <span className="truncate">สวิตช์เปิด-ปิดระบบ (Flags)</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Tables Folder (matching TunerPro XDF tree) */}
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setTreeTablesOpen((v) => !v)}
-                  className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[#171C28] text-slate-200 font-semibold cursor-pointer text-left"
-                >
-                  {treeTablesOpen ? (
-                    <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
-                  ) : (
-                    <ChevronRight className="w-3 h-3 text-slate-400 shrink-0" />
-                  )}
-                  {treeTablesOpen ? (
-                    <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  ) : (
-                    <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  )}
-                  <span>Tables ({project.xdf.tables.length})</span>
-                </button>
-                {treeTablesOpen && (
-                  <div className="ml-3 pl-1.5 border-l border-[#242B3B] mt-0.5 space-y-0.5">
-                    {project.xdf.tables.map((tbl) => {
-                      const isActive =
-                        selection.kind === 'table' && selection.id === tbl.id;
-                      const iconColor =
-                        tbl.colorScheme === 'ignition'
-                          ? 'text-amber-400'
-                          : tbl.colorScheme === 'afr'
-                          ? 'text-emerald-400'
-                          : 'text-sky-400';
-
-                      return (
-                        <button
-                          key={tbl.id}
-                          type="button"
-                          onClick={() => selectTreeItem({ kind: 'table', id: tbl.id })}
-                          className={`w-full text-left px-1.5 py-1 rounded flex items-center gap-1.5 cursor-pointer transition-colors ${
-                            isActive
-                              ? 'bg-[#1D2538] text-white border border-cyan-500/60 font-semibold'
-                              : 'text-slate-300 hover:bg-[#171C28] border border-transparent'
-                          }`}
-                          title={`${tbl.title} (${tbl.rows}×${tbl.cols} · 0x${tbl.address.toString(16).toUpperCase()})`}
-                        >
-                          <Table2 className={`w-3.5 h-3.5 shrink-0 ${iconColor}`} />
-                          <span className="truncate flex-1">{tbl.title}</span>
-                          <span className="text-[9.5px] font-mono-tabular text-slate-500 shrink-0">
-                            {tbl.rows}×{tbl.cols}
-                          </span>
-                        </button>
-                      );
-                    })}
-
-                    <button
-                      type="button"
-                      onClick={() => selectTreeItem({ kind: 'target-afr' })}
-                      className={`w-full text-left px-1.5 py-1 rounded flex items-center gap-1.5 cursor-pointer transition-colors ${
-                        selection.kind === 'target-afr'
-                          ? 'bg-emerald-950/70 text-emerald-200 border border-emerald-500/60 font-semibold'
-                          : 'text-emerald-300/90 hover:bg-[#171C28] border border-transparent'
-                      }`}
-                    >
-                      <Target className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      <span className="truncate flex-1">Target λ/AFR Map</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Scalars / Constants Folder */}
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setTreeScalarsOpen((v) => !v)}
-                  className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-[#171C28] text-slate-200 font-semibold cursor-pointer text-left"
-                >
-                  {treeScalarsOpen ? (
-                    <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
-                  ) : (
-                    <ChevronRight className="w-3 h-3 text-slate-400 shrink-0" />
-                  )}
-                  {treeScalarsOpen ? (
-                    <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  ) : (
-                    <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  )}
-                  <span>Scalars ({project.xdf.constants.length})</span>
-                </button>
-                {treeScalarsOpen && (
-                  <div className="ml-4 pl-1.5 border-l border-[#242B3B] mt-0.5 space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => selectTreeItem({ kind: 'constants' })}
-                      className={`w-full text-left px-2 py-1 rounded flex items-center gap-1.5 cursor-pointer transition-colors ${
-                        selection.kind === 'constants'
-                          ? 'bg-[#1D2538] text-white border border-cyan-500/50'
-                          : 'text-slate-300 hover:bg-[#171C28] border border-transparent'
-                      }`}
-                    >
-                      <Sliders className="w-3 h-3 text-cyan-400 shrink-0" />
-                      <span className="truncate">ลิมิตรอบ / เดินเบา / หัวฉีด</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          </aside>
-        )}
+      {/* Full-Width Horizontal Tuning Content */}
+      <main className="flex-1 min-h-0 flex flex-row gap-1.5 overflow-hidden">
 
         {selection.kind === 'target-afr' && (
           <TargetAfrWorkbenchPanel
@@ -1381,6 +1320,19 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
           />
         )}
 
+        {selection.kind === 'autotune' && (
+          <AutoTuneView
+            embedded
+            project={project}
+            telemetry={telemetry}
+            connectionMode={connectionMode}
+            onApplyFuelCorrections={onUpdateTableCells}
+            onUpdateTargetAfrCell={onUpdateTargetAfrCell}
+            onStartBenchSim={onStartBenchSim}
+            onConnectWebSerial={onConnectWebSerial}
+          />
+        )}
+
         {selection.kind === 'table' && activeTable && (
           <>
             {/* Main Horizontal Content Area: One Full-Page View at a Time */}
@@ -1388,104 +1340,6 @@ export const TuningWorkbenchView: React.FC<TuningWorkbenchViewProps> = ({
               {/* Full-Page 2D Table Heatmap */}
               {viewMode === 'table' && (
                 <div className="w-full bg-[#11151E] border border-[#242B3B] rounded-lg flex flex-col min-w-0 overflow-hidden">
-                  {/* Touch & Range Selection Helper Strip */}
-                  <div className="px-2.5 py-1.5 bg-[#0D1018] border-b border-[#1E2535] flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <div className="flex items-center gap-0.5 bg-[#090B10] p-0.5 rounded border border-[#242B3B]">
-                        <button
-                          type="button"
-                          onClick={() => setTouchMode('select')}
-                          className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
-                            touchMode === 'select'
-                              ? 'bg-cyan-600 text-white'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                          title="แตะลากบนตารางเพื่อครอบเลือกหลายเซลล์"
-                        >
-                          ลากครอบเซลล์
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setTouchMode('scroll')}
-                          className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
-                            touchMode === 'scroll'
-                              ? 'bg-cyan-600 text-white'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                          title="ใช้นิ้วเลื่อนดูตารางซ้าย-ขวา/ขึ้น-ลง"
-                        >
-                          เลื่อนดูตาราง
-                        </button>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setRangeTapMode((v) => !v)}
-                        className={`px-2 py-0.5 rounded border font-medium transition-colors cursor-pointer ${
-                          rangeTapMode
-                            ? 'bg-amber-600/25 border-amber-500 text-amber-200'
-                            : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
-                        }`}
-                        title="แตะเซลล์เริ่มต้น แล้วแตะอีกเซลล์เพื่อครอบสี่เหลี่ยมข้ามหน้าได้"
-                      >
-                        {rangeTapMode ? 'แตะเซลล์ปลายทาง...' : 'แตะเลือกช่วง (2 จุด)'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const rCount = dispWorkingMatrix.length;
-                          const cCount = dispWorkingMatrix[0]?.length || 0;
-                          if (rCount > 0 && cCount > 0) {
-                            const origin = { row: 0, col: 0 };
-                            anchorCellRef.current = origin;
-                            setAnchorCell(origin);
-                            selectRange(origin, { row: rCount - 1, col: cCount - 1 });
-                          }
-                        }}
-                        className="px-2 py-0.5 rounded bg-[#171C28] hover:bg-[#22293B] border border-[#2C364C] text-slate-300 font-medium cursor-pointer"
-                        title="ครอบเลือกทุกเซลล์ในตาราง"
-                      >
-                        ครอบทั้งหมด
-                      </button>
-
-                      {canTranspose && (
-                        <button
-                          type="button"
-                          onClick={handleToggleTranspose}
-                          className={`px-2 py-0.5 rounded border font-medium flex items-center gap-1 transition-colors cursor-pointer ${
-                            isTransposed
-                              ? 'bg-cyan-600/25 border-cyan-500 text-cyan-200'
-                              : 'bg-[#171C28] hover:bg-[#22293B] border-[#2C364C] text-slate-300'
-                          }`}
-                          title="สลับแกนแนวตั้ง (Y) กับแนวนอน (X) สำหรับตารางที่แกนสลับกัน"
-                        >
-                          <ArrowLeftRight className="w-3 h-3" />
-                          <span>สลับแกน X↔Y</span>
-                        </button>
-                      )}
-
-                      {selectedCells.length === 1 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const cell = selectedCells[0];
-                            const cur = dispWorkingMatrix[cell.row]?.[cell.col] ?? 0;
-                            setEditingCell(cell);
-                            setEditDraft(cur.toFixed(activeTable.decimalPlaces));
-                          }}
-                          className="px-2 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-300 font-semibold cursor-pointer"
-                        >
-                          แก้ค่าช่องนี้
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="text-[10.5px] font-mono-tabular text-slate-400">
-                      แตะหัวแถว/คอลัมน์เพื่อครอบทั้งแถว · ดับเบิลแตะเซลล์เพื่อพิมพ์ค่า · เลือก {selectedCells.length} เซลล์
-                    </div>
-                  </div>
-
                   <div
                     style={{
                       touchAction: touchMode === 'select' && !rangeTapMode ? 'none' : 'pan-x pan-y',

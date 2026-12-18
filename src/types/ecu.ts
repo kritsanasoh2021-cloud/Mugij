@@ -1,4 +1,4 @@
-export type WorkspaceTab = 'library' | 'tuning' | 'autotune' | 'gauge' | 'flasher';
+export type WorkspaceTab = 'library' | 'tuning' | 'gauge' | 'flasher';
 
 export type MotorcycleCategory = 'scooter' | 'underbone' | 'sport' | 'trail';
 
@@ -6,7 +6,8 @@ export type ChecksumAlgorithm =
   | 'keihin-16bit-sum'
   | 'keihin-8bit-twos'
   | 'honda-sh705x-32bit'
-  | 'honda-sh725xx-crc16';
+  | 'honda-sh725xx-crc16'
+  | 'shindengen-acg-native';
 
 export type MapColorScheme = 'fuel' | 'ignition' | 'afr' | 'generic';
 
@@ -80,6 +81,8 @@ export interface XdfFlag {
   address: number;
   bitIndex: number; // 0..7
   invert?: boolean;
+  patchDataHex?: string;
+  baseDataHex?: string;
 }
 
 export interface XdfChecksumRegion {
@@ -166,6 +169,8 @@ export interface HondaModelPresetSpec {
   hasVvaOrVtec: boolean;
   hasTcs: boolean;
   axisOrientation?: 'rpm-x-tps-y' | 'tps-x-rpm-y';
+  stockBinUrl?: string;
+  stockXdfUrl?: string;
   notes: string;
 }
 

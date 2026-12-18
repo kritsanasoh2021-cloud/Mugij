@@ -15,6 +15,7 @@ export default defineConfig(() => {
         useCredentials: true,
         manifest: {
           id: '/',
+          lang: 'th',
           name: 'Honda PGM-FI ECU Studio',
           short_name: 'Honda ECU',
           description:
@@ -48,13 +49,13 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,bin,xdf}'],
           globIgnores: ['assets/aistudio/**'],
-          cleanupOutdatedCaches: true,
-          clientsClaim: true,
           skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/manifest\.webmanifest$/],
+          navigateFallbackDenylist: [/^\/api\//, /^\/manifest\.webmanifest$/, /^\/\.well-known\//],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {

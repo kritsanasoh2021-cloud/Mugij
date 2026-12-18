@@ -17,7 +17,7 @@ export const PWAInstallButton: React.FC = () => {
         onClick={() => {
           void install();
         }}
-        className="h-8 px-2.5 rounded-md bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        className="h-7 px-2 rounded-md bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-300 text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         title="ติดตั้ง Honda PGM-FI ECU Studio ลงหน้าจอมือถือ / พีซี"
       >
         <Download className="w-3.5 h-3.5" />
@@ -32,7 +32,7 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowGuide(true)}
-          className="h-8 px-2.5 rounded-md bg-[#171C28] hover:bg-[#1F2636] border border-[#2B3346] text-emerald-300 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="h-7 px-2 rounded-md bg-[#171C28] hover:bg-[#1F2636] border border-[#2B3346] text-emerald-300 text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           title="วิธีติดตั้งแอปลงหน้าจอมือถือ"
         >
           <Smartphone className="w-3.5 h-3.5" />
