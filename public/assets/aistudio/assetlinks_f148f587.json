@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.mugij.twa",
+        "sha256_cert_fingerprints": ["71:E7:45:87:83:C0:0C:83:B5:C8:12:89:25:36:69:69:F3:29:1E:8A:E4:3C:DE:80:20:CE:07:56:07:58:C6:8F"]
+      }
+    }]
